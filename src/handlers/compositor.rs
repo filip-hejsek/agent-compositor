@@ -41,7 +41,7 @@ impl CompositorHandler for Tessera {
             }
         };
 
-        xdg_shell::handle_commit(&mut self.popups, &self.windows, surface);
+        xdg_shell::handle_commit(&mut self.popups, &self.windows, &mut self.events, surface);
     }
 }
 

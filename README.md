@@ -8,8 +8,8 @@ It is built for agents only. Anything a human-facing desktop needs but an agent
 doesn't (real displays, hardware input, window decorations, a window manager) is left
 out.
 
-> **Status:** early development. The compositor runs and accepts clients, but
-> rendering and the MCP server don't exist yet.
+> **Status:** early development. The compositor runs apps and takes screenshots,
+> driven by commands on stdin. The MCP server and input don't exist yet.
 
 ## Design
 
@@ -19,8 +19,8 @@ out.
   its subsurfaces and popups. Windows don't overlap, stack or move.
 - **Normal from the app's point of view.** Apps should behave as they would on a
   regular desktop compositor, including popups such as menus and tooltips.
-- **Software rendering** (planned). Windows will be rendered on the CPU with Pixman,
-  so no GPU is needed, and saved as PNG images.
+- **Software rendering.** Windows are rendered on the CPU with Pixman, so no GPU is
+  needed, and saved as PNG images.
 - **Embedded MCP server** (planned), through which an agent launches apps, looks at
   their windows and sends input.
 
@@ -29,8 +29,7 @@ window is a separate piece.
 
 ## Building
 
-Requires Rust 1.90 or newer and `libxkbcommon`. Once rendering is used, it will also
-need `libpixman`.
+Requires Rust 1.90 or newer, `libxkbcommon` and `libpixman`.
 
 ```sh
 cargo build --release
@@ -38,15 +37,37 @@ cargo build --release
 
 ## Running
 
-```sh
-agent-compositor                   # starts weston-terminal inside the compositor
-agent-compositor -c <program>      # starts <program> instead
+The compositor is a library; the `agent-compositor` binary is a simple driver that
+reads commands from stdin, one per line, and writes replies and events to stdout, one
+per line. It exits when stdin is closed.
+
+| Command | Effect |
+| --- | --- |
+| `start <program> [args...]` | Starts a program in the compositor. Arguments are split on whitespace (no quoting). |
+| `screenshot <window-id> <path>` | Saves a PNG of the window, including its popups. |
+
+Example session (`>` marks input):
+
+```
+ready display="wayland-1"
+> start weston-terminal
+started pid=4242
+window-created id=1 pid=4242 app_id="org.freedesktop.weston.wayland-terminal" title="Terminal"
+> screenshot 1 term.png
+screenshot id=1 width=724 height=422 path="term.png"
+window-title id=1 title="..."
+window-destroyed id=1
+exited pid=4242 code=0
 ```
 
-`XDG_RUNTIME_DIR` must be set, because the Wayland socket is created there.
-Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it.
+Errors are reported as `error <message>`. Strings are quoted and escaped like Rust
+string literals.
 
-Set `RUST_LOG` (for example `RUST_LOG=debug`) to control log output.
+`XDG_RUNTIME_DIR` must be set, because the Wayland socket is created there.
+Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it. Their stdin
+is `/dev/null` and their stdout goes to the compositor's stderr.
+
+Logs go to stderr. Set `RUST_LOG` (for example `RUST_LOG=debug`) to control them.
 
 ## Acknowledgements
 

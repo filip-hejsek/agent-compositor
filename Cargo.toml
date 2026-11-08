@@ -13,6 +13,7 @@ categories = ["gui"]
 publish = false
 
 [dependencies]
+png = "0.18.1"
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 
 [dependencies.smithay]

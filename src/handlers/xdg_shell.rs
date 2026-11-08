@@ -11,7 +11,10 @@ use smithay::{
     },
 };
 
-use crate::Tessera;
+use crate::{
+    Tessera,
+    state::{Event, window_id},
+};
 
 impl XdgShellHandler for Tessera {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -19,11 +22,29 @@ impl XdgShellHandler for Tessera {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        self.windows.push(Window::new_wayland_window(surface));
+        self.add_window(Window::new_wayland_window(surface));
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        self.windows.retain(|w| w.toplevel() != Some(&surface));
+        let Some(index) = self.windows.iter().position(|w| w.toplevel() == Some(&surface)) else {
+            return;
+        };
+        let window = self.windows.remove(index);
+        // Windows that never committed were never announced
+        if surface.is_initial_configure_sent() {
+            self.push_event(Event::WindowDestroyed(window_id(&window)));
+        }
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        // Before the first commit, the title is reported with the creation event
+        if !surface.is_initial_configure_sent() {
+            return;
+        }
+        if let Some(window) = self.windows.iter().find(|w| w.toplevel() == Some(&surface)) {
+            let id = window_id(window);
+            self.push_event(Event::WindowTitleChanged(id));
+        }
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -47,7 +68,12 @@ impl XdgShellHandler for Tessera {
 }
 
 /// Should be called on `WlSurface::commit`
-pub fn handle_commit(popups: &mut PopupManager, windows: &[Window], surface: &WlSurface) {
+pub fn handle_commit(
+    popups: &mut PopupManager,
+    windows: &[Window],
+    events: &mut Vec<Event>,
+    surface: &WlSurface,
+) {
     // Handle toplevel commits.
     if let Some(window) = windows
         .iter()
@@ -65,6 +91,7 @@ pub fn handle_commit(popups: &mut PopupManager, windows: &[Window], surface: &Wl
 
         if !initial_configure_sent {
             window.toplevel().unwrap().send_configure();
+            events.push(Event::WindowCreated(window_id(window)));
         }
     }
 

@@ -1,25 +1,57 @@
-use std::{ffi::OsString, sync::Arc};
+use std::{ffi::OsString, fmt, process::Command, sync::Arc};
 
 use smithay::{
-    desktop::{PopupManager, Window},
+    backend::renderer::pixman::PixmanRenderer,
+    desktop::{PopupManager, Window, space::SpaceElement},
     input::{Seat, SeatState},
     output::Output,
     reexports::{
         calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
         wayland_server::{
-            Display, DisplayHandle,
+            Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
         },
     },
     wayland::{
-        compositor::{CompositorClientState, CompositorState},
+        compositor::{CompositorClientState, CompositorState, with_states},
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
-        shell::xdg::XdgShellState,
+        shell::xdg::{XdgShellState, XdgToplevelSurfaceData},
         shm::ShmState,
         socket::ListeningSocketSource,
     },
 };
+
+/// Identifies a toplevel window. IDs are never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowId(pub u64);
+
+impl fmt::Display for WindowId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Something that happened in the compositor, for the driver to report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A window made its first commit, so its initial title and app ID are known.
+    WindowCreated(WindowId),
+    /// The title of a window changed after it was created.
+    WindowTitleChanged(WindowId),
+    /// A window was destroyed (closed by the client, or the client quit).
+    WindowDestroyed(WindowId),
+}
+
+/// A snapshot of a window's properties.
+#[derive(Debug, Clone)]
+pub struct WindowInfo {
+    pub id: WindowId,
+    pub title: Option<String>,
+    pub app_id: Option<String>,
+    /// Process ID of the client that owns the window.
+    pub pid: Option<i32>,
+}
 
 pub struct Tessera {
     pub start_time: std::time::Instant,
@@ -31,6 +63,11 @@ pub struct Tessera {
     /// The single virtual output every window is shown on.
     pub output: Output,
     pub loop_signal: LoopSignal,
+
+    next_window_id: u64,
+    pub(crate) events: Vec<Event>,
+    /// Created on first use, since it is only needed for screenshots.
+    pub(crate) renderer: Option<PixmanRenderer>,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -94,6 +131,9 @@ impl Tessera {
             output,
             loop_signal,
             socket_name,
+            next_window_id: 1,
+            events: Vec::new(),
+            renderer: None,
 
             compositor_state,
             xdg_shell_state,
@@ -104,6 +144,66 @@ impl Tessera {
             popups,
             seat,
         }
+    }
+
+    /// Housekeeping to run after every batch of events: tells new surfaces (including
+    /// subsurfaces and popups) that they are on the output, and flushes clients.
+    pub fn refresh(&mut self) {
+        for window in &self.windows {
+            window.output_enter(&self.output, window.bbox_with_popups());
+        }
+        self.popups.cleanup();
+        let _ = self.display_handle.flush_clients();
+    }
+
+    /// Returns the events that happened since the last call, oldest first.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    pub(crate) fn push_event(&mut self, event: Event) {
+        self.events.push(event);
+    }
+
+    /// A command for starting `program` as a client of this compositor.
+    pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command.env("WAYLAND_DISPLAY", &self.socket_name);
+        command
+    }
+
+    /// Wraps a new toplevel and gives it the next window ID.
+    pub(crate) fn add_window(&mut self, window: Window) {
+        let id = WindowId(self.next_window_id);
+        self.next_window_id += 1;
+        window.user_data().insert_if_missing(|| id);
+        self.windows.push(window);
+    }
+
+    pub fn window(&self, id: WindowId) -> Option<&Window> {
+        self.windows.iter().find(|w| window_id(w) == id)
+    }
+
+    pub fn window_info(&self, id: WindowId) -> Option<WindowInfo> {
+        let window = self.window(id)?;
+        let surface = window.toplevel()?.wl_surface();
+        let (title, app_id) = with_states(surface, |states| {
+            let data = states.data_map.get::<XdgToplevelSurfaceData>()?.lock().unwrap();
+            Some((data.title.clone(), data.app_id.clone()))
+        })
+        .unwrap_or_default();
+        let pid = self
+            .display_handle
+            .get_client(surface.id())
+            .ok()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .map(|credentials| credentials.pid);
+        Some(WindowInfo {
+            id,
+            title,
+            app_id,
+            pid,
+        })
     }
 
     fn init_wayland_listener(
@@ -159,4 +259,12 @@ pub struct ClientState {
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+/// The ID of a window created by [`Tessera`].
+pub(crate) fn window_id(window: &Window) -> WindowId {
+    *window
+        .user_data()
+        .get::<WindowId>()
+        .expect("window was not added with Tessera::add_window")
 }
