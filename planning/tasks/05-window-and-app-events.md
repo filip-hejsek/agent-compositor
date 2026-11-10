@@ -19,10 +19,10 @@ that fails at startup leaves the agent calling `list_windows` in vain.
 
 - `Tessera` queues `Event`s (`WindowCreated`, `WindowTitleChanged`,
   `WindowDestroyed`); the driver takes them after each event loop iteration. In
-  `src/mcp.rs`, `run_stdio` only logs them (`log_event`).
+  `src/mcp/mod.rs`, `run_stdio` only logs them (`log_event`).
 - `WindowCreated` is reported at a window's first commit, when its title and app ID
   are known (DECISIONS.md).
-- App exits are only logged, by a reaper thread per app (`start_app` in `src/mcp.rs`).
+- App exits are only logged, by a reaper thread per app (`start_app` in `src/mcp/mod.rs`).
   The stdin example has its own spawn code and its own exit channel; TODO.md notes
   the duplication.
 
@@ -32,7 +32,7 @@ that fails at startup leaves the agent calling `list_windows` in vain.
    io::Result<u32>` (or a builder on top of `Tessera::command`) that sets stdin to
    `/dev/null`, stdout to stderr, spawns, and starts the reaper thread. The thread
    sends `(pid, ExitStatus)` over a calloop channel registered in `Tessera::new`;
-   its callback pushes `Event::AppExited { pid, status }`. Use it from `mcp.rs` and
+   its callback pushes `Event::AppExited { pid, status }`. Use it from `src/mcp/mod.rs` and
    `examples/stdin.rs` and delete their copies (closes the TODO item about
    duplicated spawn code). With spawning in one place, also fix the BUGS.md entry
    about apps outliving the compositor if it's simple: `PR_SET_PDEATHSIG` in a

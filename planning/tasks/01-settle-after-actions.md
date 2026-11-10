@@ -9,7 +9,7 @@ wait, briefly and with a bound, until the window has redrawn and gone quiet.
 
 ## Background
 
-- Input tools are in `src/mcp.rs` (`click`, `left_click_drag`, `scroll`, `type_text`,
+- Input tools are in `src/mcp/mod.rs` (`click`, `left_click_drag`, `scroll`, `type_text`,
   `key`, `mouse_move`); they run closures on the compositor thread through
   `Server::run` / `Server::input`.
 - Frame callbacks go to every window at 60 Hz (`Tessera::send_frames` in

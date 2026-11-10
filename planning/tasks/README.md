@@ -31,21 +31,36 @@ Not planned:
 - Security guardrails (prompt-injection filtering of tool results). That is the
   host's job; the server only sets tool annotations.
 
+## Sources
+
+- Computer use tool:
+  https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool
+- Client toolsets reference (`computer_toolset_20260801`):
+  https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-reference#client-toolsets
+- MCP 2025-06-18 changelog, which removed JSON-RPC batching:
+  https://modelcontextprotocol.io/specification/2025-06-18/changelog
+
+The tool names and parameters are copied from those docs (as of Nov 2026). Anthropic
+doesn't publish its own tool descriptions, so ours are written from scratch. When
+the toolset gets a new version, compare names and parameters again.
+
 ## For every task
 
 - Read [../../CLAUDE.md](../../CLAUDE.md): checks to run before committing, and how
   to keep the planning files current. When a task is done, delete its file, remove
   it from this table and from TODO.md, and record its decisions in DECISIONS.md.
 - Library first: compositor behaviour goes into `Tessera` (in `src/`) with a small,
-  documented API; `src/mcp.rs` only maps tools onto it. The stdin example
+  documented API; `src/mcp/mod.rs` only maps tools onto it. The stdin example
   (`examples/stdin.rs`) must keep building.
 - Tool names and parameters follow the computer use tool where one exists, because
   Claude is trained on them. Keep descriptions short: every tool definition costs
-  tokens in every request.
+  tokens in every request. For scale, the computer use tool's 17 members cost about
+  4.5k tokens, system prompt included; this server's tools should cost about the
+  same once all tasks are done. Check with `testing/mcp_client.py` (`tools()`).
 - Errors the agent can act on are tool errors (`isError: true`) with a message that
   says what to do next; see `InputError` in `src/input.rs`.
 - Test end to end with [../../testing/](../../testing/README.md) (MCP client, GTK and
   Chromium test apps, `smoke_test.py`). Add checks to `smoke_test.py` for new tools,
   and extend the test apps when they lack something to test against.
 - Update the tool table in README.md and the server instructions (`INSTRUCTIONS` in
-  `src/mcp.rs`) when tools change.
+  `src/mcp/mod.rs`) when tools change.

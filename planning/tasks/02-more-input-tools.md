@@ -8,7 +8,7 @@ and parameters follow the computer use tool, plus `window_id` (except for `wait`
 
 ## Background
 
-- Existing input tools and helpers are in `src/mcp.rs`: `point_at`, `press_keys`,
+- Existing input tools and helpers are in `src/mcp/mod.rs`: `point_at`, `press_keys`,
   `release_keys`, `input_result`. The library side is `src/input.rs`.
 - `Tessera` remembers each window's last pointer position (`WindowInput::pointer`,
   relative to the window geometry, in logical pixels). Screenshot pixels are logical

@@ -81,6 +81,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - Failures the agent can act on (a program that can't be started, a missing window,
   a window with no content yet, bad input) are tool errors (`isError: true`), not
   protocol errors.
+- Tool definitions are cleaned up once at startup (`src/mcp/schema.rs`): `$ref`s
+  are inlined, because some MCP hosts don't resolve them, and line breaks from
+  wrapped doc comments are joined. Doc comments can stay wrapped in the code.
 - The input tools copy the names and parameters of Anthropic's computer use tool
   (`computer_toolset_20260801`), with a `window_id` added, because Claude is trained
   on them. Only the basic ones exist; tools that aren't implemented are left out

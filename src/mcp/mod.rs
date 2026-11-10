@@ -32,6 +32,8 @@ use tokio::sync::oneshot;
 
 use crate::{Event, InputError, MouseButton, Tessera, WindowId};
 
+mod schema;
+
 const INSTRUCTIONS: &str = "\
 A headless Wayland compositor. Start graphical apps with start_app, find their \
 windows with list_windows, and look at them with screenshot. A window appears some \
@@ -40,7 +42,8 @@ time after its app starts, so call list_windows again if it is not there yet.
 There is no global screen: every window has its own coordinate space. Always pass \
 window_id, and only use coordinates from that window's latest screenshot. Take a \
 screenshot after acting to check the result. The window you act on gets keyboard \
-focus, and keys go to whatever has focus inside it.";
+focus, and keys go to whatever has focus inside it. Keyboard shortcuts are often \
+more reliable than the mouse, for example for dropdowns and scrolling.";
 
 /// Steps of the pointer between the ends of a drag, and the time between them.
 const DRAG_STEPS: u32 = 10;
@@ -243,10 +246,11 @@ struct KeyParams {
 #[tool_router]
 impl Server {
     fn new(jobs: Sender<Job>) -> Self {
-        Self {
-            jobs,
-            tool_router: Self::tool_router(),
+        let mut tool_router = Self::tool_router();
+        for route in tool_router.map.values_mut() {
+            schema::tidy_tool(&mut route.attr);
         }
+        Self { jobs, tool_router }
     }
 
     /// Runs `f` on the compositor thread and returns its result.

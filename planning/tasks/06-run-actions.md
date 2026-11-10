@@ -56,7 +56,7 @@ an earlier computer action in this turn failed.`).
 
 - **Keep the standalone tools.** The model is better at single calls; the batch is
   the guaranteed-ordered path.
-- **One implementation per action.** Refactor `src/mcp.rs` so each action is a
+- **One implementation per action.** Refactor `src/mcp/mod.rs` so each action is a
   function taking its params struct (`ClickParams`, `KeyParams`, ...) and returning
   `Result<(), String>` or a richer error, used by both the standalone tool and the
   batch. An `enum Action` with one variant per action, parsed from `{action, input}`
