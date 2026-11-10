@@ -74,7 +74,7 @@ impl XdgShellHandler for Tessera {
     }
 
     fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
-        // TODO popup grabs
+        // Popup grabs aren't implemented yet (see planning/TODO.md)
     }
 }
 
