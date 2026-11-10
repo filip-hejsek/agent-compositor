@@ -12,6 +12,11 @@ Update the planning files in the same commit as the code change they
 describe. Keep entries short and current: they describe the code as it
 is, not its history.
 
+## Testing
+
+Changes to input, rendering or the MCP tools also need an end-to-end
+check with real apps: see testing/README.md (`testing/smoke_test.py`).
+
 ## Checks
 
 Before committing, all of these must pass:

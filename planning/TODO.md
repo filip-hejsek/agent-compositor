@@ -1,37 +1,36 @@
 # TODO
 
 Plans and open questions. Decisions already made are in
-[DECISIONS.md](DECISIONS.md), known bugs in [BUGS.md](BUGS.md).
+[DECISIONS.md](DECISIONS.md), known bugs in [BUGS.md](BUGS.md). Larger planned work
+has detailed instructions in [tasks/](tasks/README.md).
+
+## Tasks
+
+1. [Wait for apps to settle after actions](tasks/01-settle-after-actions.md)
+2. [More input tools](tasks/02-more-input-tools.md): `cursor_position`,
+   `left_mouse_down`/`up`, `hold_key`, `wait`
+3. [`zoom`](tasks/03-zoom.md)
+4. [Window info and management](tasks/04-window-info-and-management.md): more
+   `list_windows` fields, `close_window`, `resize_window`, PID types, stopped
+   compositor errors
+5. [Report window and app events](tasks/05-window-and-app-events.md) in tool
+   results, including app exits; one spawn helper
+6. [`run_actions` batches](tasks/06-run-actions.md)
+7. [Clipboard](tasks/07-clipboard.md)
+8. [Configurable output and screenshot limits](tasks/08-output-size-and-image-limits.md)
+9. [Accessibility tree (spike)](tasks/09-accessibility-tree.md)
 
 ## Input
 
-- Popup grabs: `xdg_popup.grab` is ignored. Chromium's menus work without them
-  (clicking outside closes them); GTK menus are untested and likely need them.
-- More tools from the design proposal: `zoom`, `cursor_position`, `hold_key`,
-  `left_mouse_down`/`left_mouse_up`, `wait`, and `run_actions` for ordered batches.
-- Waiting for a window to settle (commit a frame or go idle) after an action, instead
-  of the agent taking screenshots until the change shows.
-- Report windows opened or closed by an action in the action's result, so the agent
-  doesn't have to call `list_windows`.
+- Popup grabs: `xdg_popup.grab` is ignored. Menus in GTK 3 and Chromium work
+  without them (clicking items, arrow keys, Escape, clicking elsewhere in the same
+  window). Without grabs, a click in another window doesn't close a menu.
 - Typing characters that aren't on the keyboard switches the client to a temporary
   keymap. Clients with `text-input-v3` could get the text through an input method
   instead.
+- Primary selection (select to copy, middle click to paste), after the clipboard
+  task.
 
 ## MCP server
 
-- Tell the agent when an app exits, and with which code or signal. Now it is only
-  logged, so if an app fails at startup the agent sees no window and keeps calling
-  `list_windows`.
-- `start_app` reports a stopped compositor as a tool error; the other tools report
-  it as a protocol error. Make them consistent.
-- PIDs are `u32` in `start_app` results and `Option<i32>` in `list_windows`.
 - Open question: an HTTP transport, in addition to stdio.
-
-## Apps
-
-- `mcp::start_app` and the stdin example's `start` duplicate the spawn code (stdin to
-  `/dev/null`, stdout to stderr, reaping). It could be a helper on `Tessera`.
-
-## Compositor
-
-- Open question: make the output size configurable (1280×720 is arbitrary).

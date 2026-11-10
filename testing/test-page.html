@@ -1,0 +1,20 @@
+<!doctype html><html><head><title>ready</title><style>body{font:16px sans-serif;margin:8px} #list{height:200px;overflow:auto;border:1px solid #888} button,input,select{font-size:16px}</style></head>
+<body>
+<input id="entry" style="width:300px"> <button id="btn">Click me</button>
+<select id="sel"><option>One</option><option>Two</option><option>Three</option></select>
+<div id="list"></div>
+<p id="log"></p>
+<script>
+const log = [];
+function report(s){ log.push(s); document.title = log.slice(-4).join(' | '); document.getElementById('log').textContent = log.slice(-8).join(' | '); }
+for (let i=0;i<100;i++){ const d=document.createElement('div'); d.textContent='Row '+i; document.getElementById('list').appendChild(d); }
+let clicks=0;
+btn.onclick = e => report('btn'+(++clicks)+(e.shiftKey?'+shift':'')+(e.ctrlKey?'+ctrl':''));
+entry.oninput = () => report('entry=' + entry.value);
+document.addEventListener('dblclick', e => report('dbl'));
+document.addEventListener('keydown', e => { if (e.ctrlKey || e.key.length>1) report('key=' + (e.ctrlKey?'ctrl+':'') + e.key); });
+document.getElementById('list').onscroll = e => report('scroll=' + e.target.scrollTop);
+sel.onchange = () => report('sel=' + sel.value);
+document.addEventListener('contextmenu', e => { e.preventDefault(); report('ctx'); });
+document.addEventListener('mouseup', e => { const s = getSelection().toString(); if (s) report('sel-text=' + s.slice(0,20)); });
+</script></body></html>

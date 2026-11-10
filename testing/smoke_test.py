@@ -1,0 +1,124 @@
+"""Drives both test apps through the MCP server and checks what they received.
+
+Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
+
+    python3 testing/smoke_test.py [gtk|chromium]...
+
+Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
+screenshots this saves in the current directory.
+"""
+
+import sys
+import time
+
+from mcp_client import Client
+
+
+def check(label, ok):
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}")
+    check.failures += 0 if ok else 1
+
+
+check.failures = 0
+
+
+def test_gtk():
+    log = "gtk.log"
+
+    def app_lines():
+        time.sleep(0.4)
+        with open(log) as f:
+            lines = [line.strip() for line in f if line.startswith("APP ")]
+        new = lines[app_lines.seen :]
+        app_lines.seen = len(lines)
+        return new
+
+    app_lines.seen = 0
+
+    with Client(log=log) as c:
+        c.call("start_app", program="./gtk-test-app")
+        wid = c.wait_for_window(lambda w: w["title"] == "GTK test app")["id"]
+        time.sleep(0.5)
+
+        r = c.call("left_click", window_id=wid, coordinate=[200, 47])
+        check("click needs a screenshot first", r.get("isError"))
+        c.screenshot(wid, "gtk-0.png")
+
+        c.call("left_click", window_id=wid, coordinate=[200, 47])
+        c.call("type", window_id=wid, text="Hi ř€$")
+        check("type", 'APP entry "Hi ř€$"' in app_lines())
+        c.call("key", window_id=wid, text="ctrl+a")
+        c.call("key", window_id=wid, text="Delete")
+        check("key combination", 'APP entry ""' in app_lines())
+        c.call("left_click", window_id=wid, coordinate=[200, 85])
+        check("left_click", "APP button clicked 1" in app_lines())
+        c.call(
+            "scroll",
+            window_id=wid,
+            coordinate=[200, 200],
+            scroll_direction="down",
+            scroll_amount=3,
+        )
+        check("scroll", "APP scroll 150" in app_lines())
+
+        c.call("left_click", window_id=wid, coordinate=[20, 13])
+        time.sleep(0.4)
+        c.screenshot(wid, "gtk-menu.png")
+        c.call("left_click", window_id=wid, coordinate=[48, 67])
+        check("menu item by click", "APP menu Save" in app_lines())
+        c.call("left_click", window_id=wid, coordinate=[20, 13])
+        time.sleep(0.4)
+        c.call("key", window_id=wid, text="Down", repeat=3)
+        c.call("key", window_id=wid, text="Return")
+        check("menu item by keyboard", "APP menu Quit" in app_lines())
+
+
+def test_chromium():
+    with Client(log="chromium.log") as c:
+        c.call("start_app", program="./chromium.sh")
+        window = c.wait_for_window(lambda w: w["title"] == "ready")
+        wid = window["id"]
+        time.sleep(1)
+        c.screenshot(wid, "chromium-0.png")
+
+        def title():
+            time.sleep(0.4)
+            return next(w["title"] for w in c.windows() if w["id"] == wid)
+
+        c.call("left_click", window_id=wid, coordinate=[150, 42])
+        c.call("type", window_id=wid, text="Hello, wörld! ř€")
+        check("type", title().endswith("entry=Hello, wörld! ř€"))
+        c.call("left_click", window_id=wid, coordinate=[358, 42], text="shift")
+        check("left_click with shift", title().endswith("btn1+shift"))
+        c.call("double_click", window_id=wid, coordinate=[30, 300])
+        check("double_click", title().endswith("dbl"))
+        c.call("right_click", window_id=wid, coordinate=[30, 300])
+        check("right_click", title().endswith("ctx"))
+        c.call(
+            "left_click_drag",
+            window_id=wid,
+            start_coordinate=[12, 64],
+            coordinate=[60, 100],
+        )
+        check("left_click_drag", "sel-text=Row 0" in title())
+
+        c.call("left_click", window_id=wid, coordinate=[433, 42])
+        time.sleep(0.5)
+        c.screenshot(wid, "chromium-select.png")
+        c.call("left_click", window_id=wid, coordinate=[428, 118])
+        # The page also logs the selected text on mouseup, after the option
+        check("select option in popup", "sel=Three" in title())
+
+        r = c.call("left_click", window_id=wid, coordinate=[5000, 10])
+        check("out of bounds is an error", r.get("isError"))
+        r = c.call("key", window_id=wid, text="NoSuchKey")
+        check("unknown key is an error", r.get("isError"))
+
+
+TESTS = {"gtk": test_gtk, "chromium": test_chromium}
+
+for name in sys.argv[1:] or TESTS:
+    print(name)
+    TESTS[name]()
+print(f"{check.failures} failures")
+sys.exit(1 if check.failures else 0)

@@ -1,0 +1,4 @@
+gtk-test-app
+*.log
+*.png
+__pycache__/

@@ -102,6 +102,11 @@ exited pid=4242 code=0
 Errors are reported as `error <message>`. Strings are quoted and escaped like Rust
 string literals.
 
+## Testing
+
+`cargo test` runs the unit tests. End-to-end tests drive real apps (GTK and Chromium)
+through the MCP server; see [testing/README.md](testing/README.md).
+
 ## Acknowledgements
 
 Built with [Smithay](https://github.com/Smithay/smithay). The code started as a copy of

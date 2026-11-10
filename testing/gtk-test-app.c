@@ -1,0 +1,100 @@
+// A GTK 3 window for testing input: a menu bar, a text entry, a button and a
+// scrolled list. It prints what it receives to stdout as "APP ..." lines, which
+// end up in the compositor's stderr.
+//
+// Build: cc -o gtk-test-app gtk-test-app.c $(pkg-config --cflags --libs gtk+-3.0)
+
+#include <gtk/gtk.h>
+
+static void report(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    printf("APP ");
+    vprintf(format, args);
+    printf("\n");
+    fflush(stdout);
+    va_end(args);
+}
+
+static void on_clicked(GtkButton *button, gpointer data) {
+    static int count;
+    report("button clicked %d", ++count);
+}
+
+static void on_menu_item(GtkMenuItem *item, gpointer data) {
+    report("menu %s", gtk_menu_item_get_label(item));
+}
+
+static void on_entry_changed(GtkEditable *editable, gpointer data) {
+    report("entry \"%s\"", gtk_entry_get_text(GTK_ENTRY(editable)));
+}
+
+static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data) {
+    report("key %s state=%x", gdk_keyval_name(event->keyval), event->state & 0xff);
+    return FALSE;
+}
+
+static gboolean on_button_press(GtkWidget *widget, GdkEventButton *event, gpointer data) {
+    report("press button=%d type=%d at %.0f,%.0f", event->button, event->type, event->x,
+           event->y);
+    return FALSE;
+}
+
+static void on_scrolled(GtkAdjustment *adjustment, gpointer data) {
+    report("scroll %.0f", gtk_adjustment_get_value(adjustment));
+}
+
+int main(int argc, char **argv) {
+    gtk_init(&argc, &argv);
+
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(window), "GTK test app");
+    gtk_window_set_default_size(GTK_WINDOW(window), 400, 300);
+    // GTK draws its own title bar with icons, and loading them fails in some
+    // containers (see README.md)
+    gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
+    g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    g_signal_connect(window, "key-press-event", G_CALLBACK(on_key_press), NULL);
+    g_signal_connect(window, "button-press-event", G_CALLBACK(on_button_press), NULL);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+
+    GtkWidget *menu_bar = gtk_menu_bar_new();
+    GtkWidget *file = gtk_menu_item_new_with_mnemonic("_File");
+    GtkWidget *menu = gtk_menu_new();
+    const char *items[] = {"Open", "Save", "Quit"};
+    for (size_t i = 0; i < G_N_ELEMENTS(items); i++) {
+        GtkWidget *item = gtk_menu_item_new_with_label(items[i]);
+        g_signal_connect(item, "activate", G_CALLBACK(on_menu_item), NULL);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    }
+    gtk_menu_item_set_submenu(GTK_MENU_ITEM(file), menu);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu_bar), file);
+    gtk_box_pack_start(GTK_BOX(box), menu_bar, FALSE, FALSE, 0);
+
+    GtkWidget *entry = gtk_entry_new();
+    g_signal_connect(entry, "changed", G_CALLBACK(on_entry_changed), NULL);
+    gtk_box_pack_start(GTK_BOX(box), entry, FALSE, FALSE, 0);
+
+    GtkWidget *button = gtk_button_new_with_label("Click me");
+    g_signal_connect(button, "clicked", G_CALLBACK(on_clicked), NULL);
+    gtk_box_pack_start(GTK_BOX(box), button, FALSE, FALSE, 0);
+
+    GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
+    GtkWidget *list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    for (int i = 0; i < 100; i++) {
+        char label[32];
+        snprintf(label, sizeof label, "Row %d", i);
+        gtk_box_pack_start(GTK_BOX(list), gtk_label_new(label), FALSE, FALSE, 0);
+    }
+    gtk_container_add(GTK_CONTAINER(scrolled), list);
+    GtkAdjustment *adjustment =
+        gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scrolled));
+    g_signal_connect(adjustment, "value-changed", G_CALLBACK(on_scrolled), NULL);
+    gtk_box_pack_start(GTK_BOX(box), scrolled, TRUE, TRUE, 0);
+
+    gtk_container_add(GTK_CONTAINER(window), box);
+    gtk_widget_show_all(window);
+    gtk_main();
+    return 0;
+}

@@ -8,6 +8,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 
 - Built for agents only. Anything a human-facing desktop needs but an agent doesn't
   (real displays, hardware input, window decorations, a window manager) is left out.
+- End-to-end tests are Python scripts in `testing/` (an MCP client and test apps),
+  not `cargo test`, because they need GTK and Chromium installed and are checked by
+  looking at screenshots as much as by assertions.
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`,

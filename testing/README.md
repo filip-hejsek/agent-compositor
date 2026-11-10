@@ -1,0 +1,60 @@
+# End-to-end testing
+
+Tools for driving the compositor through its MCP server with real apps. `cargo test`
+covers only unit tests; anything involving clients is tested with these.
+
+- `mcp_client.py`: a minimal MCP client over stdio (`Client.call`, `windows`,
+  `wait_for_window`, `screenshot`). Apps started with `start_app` run in this
+  directory.
+- `smoke_test.py`: checks the input tools against both test apps. Run it after any
+  change to input or rendering.
+- `gtk-test-app.c`: a GTK 3 window (menu bar, entry, button, scrolled list) that
+  prints what it receives as `APP ...` lines into the compositor log.
+- `test-page.html`, opened by `chromium.sh`: a Chromium app window (entry, button,
+  `<select>`, scrolled list) that reports events in its window title, which
+  `list_windows` shows, and at the bottom of the page.
+
+## Running
+
+```sh
+cargo build
+cc -o testing/gtk-test-app testing/gtk-test-app.c $(pkg-config --cflags --libs gtk+-3.0)
+export XDG_RUNTIME_DIR=$(mktemp -d /tmp/xdg.XXXX)
+python3 testing/smoke_test.py      # or: smoke_test.py gtk / chromium
+```
+
+Logs and screenshots are written to the current directory, so run it from a scratch
+directory if you don't want them in the checkout.
+
+For a one-off experiment, write a short script:
+
+```python
+import sys, time
+sys.path.insert(0, "testing")
+from mcp_client import Client
+
+with Client(log="run.log") as c:
+    c.call("start_app", program="./chromium.sh")
+    wid = c.wait_for_window(lambda w: w["title"] == "ready")["id"]
+    time.sleep(1)  # let it finish drawing
+    c.screenshot(wid, "shot.png")
+    c.call("left_click", window_id=wid, coordinate=[150, 42])
+```
+
+## Pitfalls
+
+- `XDG_RUNTIME_DIR` must be short: the Wayland socket path inside it has to fit in a
+  Unix socket address (about 107 bytes).
+- GTK loads icons (SVG) through glycin, which runs its loaders in a bwrap sandbox.
+  In containers without user namespaces this fails and GTK aborts with
+  `ensure_surface_for_gicon: assertion failed`; `GLYCIN_DISABLE_SANDBOX=1` didn't
+  help (glycin 2.2.6). The GTK test app avoids icons by having no title bar, whose
+  close button is one. Other GTK apps may crash this way in such containers.
+- Chromium works without `--no-sandbox` here; its D-Bus and GPU errors in the log
+  are harmless.
+- Apps keep running if the compositor is killed (see `planning/BUGS.md`). After a
+  crash, check for leftover `chromium` and `gtk-test-app` processes.
+- Two Chromium windows in one profile belong to one process, so quick clicks at the
+  same position in both count as a double click.
+- Wait a little (0.3–0.5 s) after an action before checking its effect, until the
+  compositor waits for apps to redraw itself (planning/tasks/01-settle-after-actions.md).
