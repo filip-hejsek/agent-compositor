@@ -3,7 +3,9 @@ use std::{error::Error, fmt, io::Write};
 use smithay::{
     backend::{
         allocator::Fourcc,
-        renderer::{Bind, ExportMem, Offscreen, damage::OutputDamageTracker, pixman::PixmanRenderer},
+        renderer::{
+            Bind, ExportMem, Offscreen, damage::OutputDamageTracker, pixman::PixmanRenderer,
+        },
     },
     desktop::{PopupManager, Window},
     utils::{Logical, Rectangle, Transform},
@@ -60,9 +62,13 @@ impl Tessera {
     /// The image covers the window geometry (which excludes client-side shadows),
     /// extended right and down to fit popups, up to the size of the output.
     pub fn screenshot(&mut self, id: WindowId) -> Result<Screenshot, ScreenshotError> {
-        let window = self.window(id).ok_or(ScreenshotError::NoSuchWindow)?.clone();
+        let window = self
+            .window(id)
+            .ok_or(ScreenshotError::NoSuchWindow)?
+            .clone();
 
-        let bounds = screenshot_bounds(&window).intersection(crate::output::logical_rect(&self.output));
+        let bounds =
+            screenshot_bounds(&window).intersection(crate::output::logical_rect(&self.output));
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else {
             return Err(ScreenshotError::Empty);
         };
@@ -76,7 +82,9 @@ impl Tessera {
 
         let renderer = match &mut self.renderer {
             Some(renderer) => renderer,
-            None => self.renderer.insert(PixmanRenderer::new().map_err(render_error)?),
+            None => self
+                .renderer
+                .insert(PixmanRenderer::new().map_err(render_error)?),
         };
         let mut image = renderer
             .create_buffer(Fourcc::Abgr8888, buffer_size)
@@ -96,10 +104,17 @@ impl Tessera {
         result.sync.wait().map_err(render_error)?;
 
         let mapping = renderer
-            .copy_framebuffer(&framebuffer, Rectangle::from_size(buffer_size), Fourcc::Abgr8888)
+            .copy_framebuffer(
+                &framebuffer,
+                Rectangle::from_size(buffer_size),
+                Fourcc::Abgr8888,
+            )
             .map_err(render_error)?;
         // Abgr8888 is R, G, B, A in memory order (little endian packing)
-        let mut pixels = renderer.map_texture(&mapping).map_err(render_error)?.to_vec();
+        let mut pixels = renderer
+            .map_texture(&mapping)
+            .map_err(render_error)?
+            .to_vec();
         unpremultiply(&mut pixels);
 
         Ok(Screenshot {

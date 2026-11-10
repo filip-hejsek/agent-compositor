@@ -24,7 +24,12 @@ pub fn create_virtual_output(dh: &DisplayHandle, name: &str, size: Size<i32, Phy
         },
     );
     let _global = output.create_global::<Tessera>(dh);
-    output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Normal),
+        None,
+        Some((0, 0).into()),
+    );
     output.set_preferred(mode);
 
     output

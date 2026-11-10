@@ -36,9 +36,12 @@ where
 
     let elements: Vec<WaylandSurfaceRenderElement<R>> =
         window.render_elements(renderer, location, scale, 1.0);
-    let result = damage_tracker.render_output(renderer, framebuffer, 0, &elements, [0.0, 0.0, 0.0, 0.0])?;
+    let result =
+        damage_tracker.render_output(renderer, framebuffer, 0, &elements, [0.0, 0.0, 0.0, 0.0])?;
 
-    window.send_frame(output, time, Some(Duration::ZERO), |_, _| Some(output.clone()));
+    window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
+        Some(output.clone())
+    });
 
     Ok(result)
 }

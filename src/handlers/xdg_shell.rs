@@ -1,5 +1,7 @@
 use smithay::{
-    desktop::{PopupKind, PopupManager, Window, find_popup_root_surface, get_popup_toplevel_coords},
+    desktop::{
+        PopupKind, PopupManager, Window, find_popup_root_surface, get_popup_toplevel_coords,
+    },
     reexports::wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
     utils::Serial,
     wayland::{
@@ -26,7 +28,11 @@ impl XdgShellHandler for Tessera {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        let Some(index) = self.windows.iter().position(|w| w.toplevel() == Some(&surface)) else {
+        let Some(index) = self
+            .windows
+            .iter()
+            .position(|w| w.toplevel() == Some(&surface))
+        else {
             return;
         };
         let window = self.windows.remove(index);
@@ -52,7 +58,12 @@ impl XdgShellHandler for Tessera {
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }
 
-    fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
+    fn reposition_request(
+        &mut self,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
+    ) {
         surface.with_pending_state(|state| {
             let geometry = positioner.get_geometry();
             state.geometry = geometry;

@@ -188,7 +188,11 @@ impl Tessera {
         let window = self.window(id)?;
         let surface = window.toplevel()?.wl_surface();
         let (title, app_id) = with_states(surface, |states| {
-            let data = states.data_map.get::<XdgToplevelSurfaceData>()?.lock().unwrap();
+            let data = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()?
+                .lock()
+                .unwrap();
             Some((data.title.clone(), data.app_id.clone()))
         })
         .unwrap_or_default();

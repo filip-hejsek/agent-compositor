@@ -101,7 +101,11 @@ fn run_command(state: &mut Tessera, line: &str, exit_sender: &Sender<(u32, ExitS
     }
 }
 
-fn start(state: &Tessera, args: &str, exit_sender: &Sender<(u32, ExitStatus)>) -> Result<(), String> {
+fn start(
+    state: &Tessera,
+    args: &str,
+    exit_sender: &Sender<(u32, ExitStatus)>,
+) -> Result<(), String> {
     let mut args = args.split_whitespace();
     let program = args.next().ok_or("usage: start <program> [args...]")?;
 
@@ -136,7 +140,9 @@ fn screenshot(state: &mut Tessera, args: &str) -> Result<(), String> {
     let id = WindowId(id.parse().map_err(|_| usage)?);
     let path = path.trim();
 
-    let screenshot = state.screenshot(id).map_err(|err| format!("window {id}: {err}"))?;
+    let screenshot = state
+        .screenshot(id)
+        .map_err(|err| format!("window {id}: {err}"))?;
     let file = File::create(path).map_err(|err| format!("cannot create {path:?}: {err}"))?;
     screenshot
         .write_png(BufWriter::new(file))
