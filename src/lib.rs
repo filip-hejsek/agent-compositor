@@ -8,6 +8,8 @@
 
 mod handlers;
 
+pub mod mcp;
+
 mod output;
 mod render;
 mod screenshot;

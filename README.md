@@ -8,8 +8,8 @@ It is built for agents only. Anything a human-facing desktop needs but an agent
 doesn't (real displays, hardware input, window decorations, a window manager) is left
 out.
 
-> **Status:** early development. The compositor runs apps and takes screenshots,
-> driven by commands on stdin. The MCP server and input don't exist yet.
+> **Status:** early development. Agents can start apps, list their windows and take
+> screenshots over MCP. Input doesn't exist yet.
 
 ## Design
 
@@ -21,8 +21,8 @@ out.
   regular desktop compositor, including popups such as menus and tooltips.
 - **Software rendering.** Windows are rendered on the CPU with Pixman, so no GPU is
   needed, and saved as PNG images.
-- **Embedded MCP server** (planned), through which an agent launches apps, looks at
-  their windows and sends input.
+- **Embedded MCP server** over stdio, through which an agent launches apps and looks
+  at their windows (and, later, sends input).
 
 The compositor part is called **Tessera**, after the small tiles of a mosaic: each
 window is a separate piece.
@@ -37,9 +37,35 @@ cargo build --release
 
 ## Running
 
-The compositor is a library; the `agent-compositor` binary is a simple driver that
-reads commands from stdin, one per line, and writes replies and events to stdout, one
-per line. It exits when stdin is closed.
+`agent-compositor` is an MCP server on stdio: the MCP client starts it and talks to it
+over stdin and stdout. It exits when the client disconnects. For example, with Claude
+Code:
+
+```sh
+claude mcp add agent-compositor -- /path/to/agent-compositor
+```
+
+| Tool | Effect |
+| --- | --- |
+| `start_app` | Starts a program (`program`, optional `args`) in the compositor and returns its PID. |
+| `list_windows` | Lists open windows with their ID, title, app ID and PID. |
+| `screenshot` | Returns a PNG of a window (`window_id`), including its popups. |
+
+`XDG_RUNTIME_DIR` must be set, because the Wayland socket is created there.
+Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it. Their stdin
+is `/dev/null` and their stdout goes to the compositor's stderr.
+
+Logs go to stderr. Set `RUST_LOG` (for example `RUST_LOG=debug`) to control them.
+
+### Library
+
+The compositor is a library. `agent_compositor::mcp::run_stdio()` runs the MCP server;
+the compositor itself (`Tessera`) runs on a calloop event loop and can be driven
+directly. The MCP server runs on a tokio runtime on a second thread and sends work to
+the compositor over a channel.
+
+`examples/stdin.rs` drives the compositor with plain-text commands, which is handy for
+debugging (`cargo run --example stdin`):
 
 | Command | Effect |
 | --- | --- |
@@ -62,12 +88,6 @@ exited pid=4242 code=0
 
 Errors are reported as `error <message>`. Strings are quoted and escaped like Rust
 string literals.
-
-`XDG_RUNTIME_DIR` must be set, because the Wayland socket is created there.
-Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it. Their stdin
-is `/dev/null` and their stdout goes to the compositor's stderr.
-
-Logs go to stderr. Set `RUST_LOG` (for example `RUST_LOG=debug`) to control them.
 
 ## Acknowledgements
 
