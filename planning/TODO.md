@@ -3,13 +3,19 @@
 Plans and open questions. Decisions already made are in
 [DECISIONS.md](DECISIONS.md), known bugs in [BUGS.md](BUGS.md).
 
-Priority: input, so agents can drive apps and not just look at them.
-
 ## Input
 
-- Pointer and keyboard input, sent through the MCP server. The seat already
-  advertises a keyboard and a pointer, but nothing sends events to them.
-- Popup grabs: `xdg_popup.grab` is ignored.
+- Popup grabs: `xdg_popup.grab` is ignored. Chromium's menus work without them
+  (clicking outside closes them); GTK menus are untested and likely need them.
+- More tools from the design proposal: `zoom`, `cursor_position`, `hold_key`,
+  `left_mouse_down`/`left_mouse_up`, `wait`, and `run_actions` for ordered batches.
+- Waiting for a window to settle (commit a frame or go idle) after an action, instead
+  of the agent taking screenshots until the change shows.
+- Report windows opened or closed by an action in the action's result, so the agent
+  doesn't have to call `list_windows`.
+- Typing characters that aren't on the keyboard switches the client to a temporary
+  keymap. Clients with `text-input-v3` could get the text through an input method
+  instead.
 
 ## MCP server
 

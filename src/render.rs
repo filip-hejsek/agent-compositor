@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use smithay::{
     backend::renderer::{
         ImportAll, Renderer, Texture,
@@ -11,17 +9,15 @@ use smithay::{
     utils::Point,
 };
 
-/// Renders one window (with its subsurfaces and popups) into `framebuffer`, then sends
-/// frame callbacks so the client knows it can draw its next frame.
+/// Renders one window (with its subsurfaces and popups) into `framebuffer`.
 ///
 /// The top-left corner of the window geometry (which excludes client-side shadows) lands
 /// at (0, 0) of the framebuffer.
 ///
 /// Works with any Smithay renderer (e.g. `PixmanRenderer` for CPU rendering to memory,
-/// or `GlesRenderer`). `time` is the time since the compositor started, for frame callbacks.
+/// or `GlesRenderer`).
 pub(crate) fn render_window<'d, R>(
     output: &Output,
-    time: Duration,
     window: &Window,
     renderer: &mut R,
     framebuffer: &mut R::Framebuffer<'_>,
@@ -38,10 +34,6 @@ where
         window.render_elements(renderer, location, scale, 1.0);
     let result =
         damage_tracker.render_output(renderer, framebuffer, 0, &elements, [0.0, 0.0, 0.0, 0.0])?;
-
-    window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
-        Some(output.clone())
-    });
 
     Ok(result)
 }

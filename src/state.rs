@@ -1,4 +1,4 @@
-use std::{ffi::OsString, fmt, process::Command, sync::Arc};
+use std::{collections::HashMap, ffi::OsString, fmt, process::Command, sync::Arc, time::Duration};
 
 use smithay::{
     backend::renderer::pixman::PixmanRenderer,
@@ -6,7 +6,11 @@ use smithay::{
     input::{Seat, SeatState},
     output::Output,
     reexports::{
-        calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
+        calloop::{
+            EventLoop, Interest, LoopSignal, Mode, PostAction,
+            generic::Generic,
+            timer::{TimeoutAction, Timer},
+        },
         wayland_server::{
             Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
@@ -68,6 +72,8 @@ pub struct Tessera {
     pub(crate) events: Vec<Event>,
     /// Created on first use, since it is only needed for screenshots.
     pub(crate) renderer: Option<PixmanRenderer>,
+    /// What each window's last screenshot covered, and where the pointer was in it.
+    pub(crate) window_input: HashMap<WindowId, crate::input::WindowInput>,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -123,6 +129,17 @@ impl Tessera {
         // Get the loop signal, used to stop the event loop
         let loop_signal = event_loop.get_signal();
 
+        // Tell clients when to draw, as if the output were refreshing on its own
+        let refresh = output.current_mode().map_or(60_000, |mode| mode.refresh);
+        let frame_interval = Duration::from_secs_f64(1000.0 / refresh as f64);
+        event_loop
+            .handle()
+            .insert_source(Timer::immediate(), move |_, _, state| {
+                state.send_frames();
+                TimeoutAction::ToDuration(frame_interval)
+            })
+            .expect("Failed to init the frame timer.");
+
         Self {
             start_time,
             display_handle: dh,
@@ -134,6 +151,7 @@ impl Tessera {
             next_window_id: 1,
             events: Vec::new(),
             renderer: None,
+            window_input: HashMap::new(),
 
             compositor_state,
             xdg_shell_state,
@@ -154,6 +172,16 @@ impl Tessera {
         }
         self.popups.cleanup();
         let _ = self.display_handle.flush_clients();
+    }
+
+    /// Sends frame callbacks to all windows, so clients know they can draw.
+    fn send_frames(&self) {
+        let time = self.start_time.elapsed();
+        for window in &self.windows {
+            window.send_frame(&self.output, time, Some(Duration::ZERO), |_, _| {
+                Some(self.output.clone())
+            });
+        }
     }
 
     /// Returns the events that happened since the last call, oldest first.

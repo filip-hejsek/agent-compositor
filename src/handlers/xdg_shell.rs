@@ -2,7 +2,10 @@ use smithay::{
     desktop::{
         PopupKind, PopupManager, Window, find_popup_root_surface, get_popup_toplevel_coords,
     },
-    reexports::wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
+    },
     utils::Serial,
     wayland::{
         compositor::with_states,
@@ -24,6 +27,10 @@ impl XdgShellHandler for Tessera {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Every window is the active one on its own little screen
+        surface.with_pending_state(|state| {
+            state.states.set(xdg_toplevel::State::Activated);
+        });
         self.add_window(Window::new_wayland_window(surface));
     }
 
@@ -36,9 +43,11 @@ impl XdgShellHandler for Tessera {
             return;
         };
         let window = self.windows.remove(index);
+        let id = window_id(&window);
+        self.forget_window_input(id);
         // Windows that never committed were never announced
         if surface.is_initial_configure_sent() {
-            self.push_event(Event::WindowDestroyed(window_id(&window)));
+            self.push_event(Event::WindowDestroyed(id));
         }
     }
 

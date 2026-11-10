@@ -11,8 +11,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`,
-  `take_events()`, `window_info()`, `screenshot()` and `refresh()`. Drivers (the MCP
-  server, `examples/stdin.rs`) are built only on that API.
+  `take_events()`, `window_info()`, `screenshot()`, `refresh()`, and the input methods
+  (`focus_window()`, `pointer_move()`, `pointer_button()`, `key()`, ...). Drivers (the
+  MCP server, `examples/stdin.rs`) are built only on that API.
 
 ## Compositor
 
@@ -24,6 +25,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   top-left corner were at the output's top-left corner. So a popup is never to the
   left of or above its window's geometry.
 - Window IDs are assigned by the compositor (`u64`, starting at 1) and never reused.
+- Every toplevel is marked activated, since each is the only window on its own
+  screen. Screenshots then show windows as focused, whichever has keyboard focus.
 - `WindowCreated` is reported at the window's first commit, not when the toplevel is
   created, so that its title and app ID are already known. Windows that never commit
   are never announced, and neither is their destruction.
@@ -35,6 +38,29 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - A screenshot covers the window geometry (so it leaves out client-side shadows),
   extended right and down to fit open popups, and clipped to the output.
 - Screenshots are unpremultiplied RGBA, encoded as PNG with the `png` crate.
+- Frame callbacks are sent to all windows on a timer at the output's refresh rate
+  (60 Hz), as if a real screen were refreshing. Sending them only on screenshots
+  left clients showing old content, for example after input.
+
+## Input
+
+- One seat, so one keyboard focus and one pointer, moved to the window each action
+  addresses. Separate seats per window were rejected for now: toolkit support for
+  several seats is uneven.
+- Pointer positions are in the pixel space of the window's last screenshot (whose
+  origin is the window geometry's top-left corner). Positions need a screenshot
+  first, and are rejected if the window changed size or scale since, rather than
+  rescaled, because the layout may have reflowed. Positions outside the last
+  screenshot are rejected.
+- Each window remembers where the pointer last was in it, so clicks without a
+  position work after the pointer was used in another window.
+- Keys are found in the seat's keymap (US), preferring keycodes up to 255 (some
+  clients, such as Chromium, ignore higher ones) and then keys without Shift. Typed
+  characters that aren't on such a key are sent with Smithay's
+  `inject_text_keysyms`, which switches the client to a temporary keymap.
+- Key names are X keysym names (case-insensitive as a fallback), single characters,
+  and a few aliases (`ctrl`, `super`, `enter`, `esc`, ...), as in the computer use
+  tool.
 
 ## MCP server
 
@@ -50,8 +76,14 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   the client doesn't need to share a filesystem with the compositor.
 - PNG encoding runs in `spawn_blocking`, because it is slow for big windows.
 - Failures the agent can act on (a program that can't be started, a missing window,
-  a window with no content yet) are tool errors (`isError: true`), not protocol
-  errors.
+  a window with no content yet, bad input) are tool errors (`isError: true`), not
+  protocol errors.
+- The input tools copy the names and parameters of Anthropic's computer use tool
+  (`computer_toolset_20260801`), with a `window_id` added, because Claude is trained
+  on them. Only the basic ones exist; tools that aren't implemented are left out
+  rather than exposed and failing.
+- `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
+  and have time to start drag and drop. Other actions send all their events at once.
 
 ## Apps
 

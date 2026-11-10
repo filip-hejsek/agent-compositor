@@ -8,8 +8,8 @@ It is built for agents only. Anything a human-facing desktop needs but an agent
 doesn't (real displays, hardware input, window decorations, a window manager) is left
 out.
 
-> **Status:** early development. Agents can start apps, list their windows and take
-> screenshots over MCP. Input doesn't exist yet.
+> **Status:** early development. Agents can start apps, list their windows, take
+> screenshots and send basic mouse and keyboard input over MCP.
 
 ## Design
 
@@ -21,8 +21,11 @@ out.
   regular desktop compositor, including popups such as menus and tooltips.
 - **Software rendering.** Windows are rendered on the CPU with Pixman, so no GPU is
   needed, and saved as PNG images.
-- **Embedded MCP server** over stdio, through which an agent launches apps and looks
-  at their windows (and, later, sends input).
+- **Embedded MCP server** over stdio, through which an agent launches apps, looks at
+  their windows and sends them input. The input tools follow the names and parameters
+  of Anthropic's computer use tool, with a `window_id` added, since Claude knows them.
+- **No global screen.** Each window has its own coordinate space: the pixels of its
+  last screenshot. The window an agent acts on gets keyboard focus.
 
 The compositor part is called **Tessera**, after the small tiles of a mosaic: each
 window is a separate piece.
@@ -50,6 +53,16 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `start_app` | Starts a program (`program`, optional `args`) in the compositor and returns its PID. |
 | `list_windows` | Lists open windows with their ID, title, app ID and PID. |
 | `screenshot` | Returns a PNG of a window (`window_id`), including its popups. |
+| `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click` | Clicks at `coordinate`, or where the pointer last was in the window. `text` holds modifier keys, such as `ctrl+shift`. |
+| `left_click_drag` | Drags with the left button from `start_coordinate` to `coordinate`. |
+| `mouse_move` | Moves the pointer to `coordinate`. |
+| `scroll` | Scrolls `scroll_amount` wheel clicks in `scroll_direction` (`up`, `down`, `left`, `right`). |
+| `type` | Types `text`. |
+| `key` | Presses a key or combination (`text`, such as `Return` or `ctrl+s`), `repeat` times. |
+
+Every input tool takes a `window_id`. Coordinates are `[x, y]` in the pixels of the
+window's latest screenshot, so a window needs a screenshot before its first click, and
+a new one if it was resized since.
 
 `XDG_RUNTIME_DIR` must be set, because the Wayland socket is created there.
 Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it. Their stdin

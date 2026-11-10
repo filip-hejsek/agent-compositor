@@ -5,7 +5,7 @@
 //! compositor as closures over a calloop channel, and their results come back over a
 //! oneshot channel. The compositor stops when the MCP client disconnects.
 
-use std::{error::Error, io::Cursor, os::fd::AsFd, process::Stdio, thread};
+use std::{error::Error, io::Cursor, os::fd::AsFd, process::Stdio, thread, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use rmcp::{
@@ -16,21 +16,35 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use smithay::reexports::{
-    calloop::{
-        EventLoop,
-        channel::{self, Sender},
+use smithay::{
+    backend::input::{Axis, ButtonState, KeyState},
+    input::keyboard::Keycode,
+    reexports::{
+        calloop::{
+            EventLoop,
+            channel::{self, Sender},
+        },
+        wayland_server::Display,
     },
-    wayland_server::Display,
+    utils::{Physical, Point},
 };
 use tokio::sync::oneshot;
 
-use crate::{Event, Tessera, WindowId};
+use crate::{Event, InputError, MouseButton, Tessera, WindowId};
 
 const INSTRUCTIONS: &str = "\
 A headless Wayland compositor. Start graphical apps with start_app, find their \
 windows with list_windows, and look at them with screenshot. A window appears some \
-time after its app starts, so call list_windows again if it is not there yet.";
+time after its app starts, so call list_windows again if it is not there yet.
+
+There is no global screen: every window has its own coordinate space. Always pass \
+window_id, and only use coordinates from that window's latest screenshot. Take a \
+screenshot after acting to check the result. The window you act on gets keyboard \
+focus, and keys go to whatever has focus inside it.";
+
+/// Steps of the pointer between the ends of a drag, and the time between them.
+const DRAG_STEPS: u32 = 10;
+const DRAG_STEP_DELAY: Duration = Duration::from_millis(10);
 
 /// A piece of work for the compositor thread.
 type Job = Box<dyn FnOnce(&mut Tessera) + Send>;
@@ -144,6 +158,88 @@ struct ScreenshotParams {
     window_id: u64,
 }
 
+type Coordinate = [u32; 2];
+
+#[derive(Deserialize, JsonSchema)]
+struct ClickParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// [x, y] in the pixel space of this window's latest screenshot. If omitted, clicks
+    /// at the pointer's current position in the window.
+    coordinate: Option<Coordinate>,
+    /// Modifier keys to hold: shift, ctrl, alt, super, or a '+'-joined combination
+    /// such as 'ctrl+shift'.
+    text: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DragParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// [x, y] where the drag starts, in the pixel space of this window's latest
+    /// screenshot.
+    start_coordinate: Coordinate,
+    /// [x, y] where the drag ends, in the pixel space of this window's latest
+    /// screenshot.
+    coordinate: Coordinate,
+    /// Modifier keys to hold: shift, ctrl, alt, super, or a '+'-joined combination
+    /// such as 'ctrl+shift'.
+    text: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct MouseMoveParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// [x, y] in the pixel space of this window's latest screenshot.
+    coordinate: Coordinate,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ScrollParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    scroll_direction: ScrollDirection,
+    /// How far to scroll, in mouse wheel clicks.
+    #[schemars(range(min = 1, max = 100))]
+    scroll_amount: u32,
+    /// [x, y] to scroll at, in the pixel space of this window's latest screenshot. If
+    /// omitted, scrolls at the pointer's current position in the window.
+    coordinate: Option<Coordinate>,
+    /// Modifier keys to hold: shift, ctrl, alt, super, or a '+'-joined combination
+    /// such as 'ctrl+shift'.
+    text: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TypeParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// The text to type. Newlines are typed as Return and tabs as Tab.
+    text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct KeyParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// A key or '+'-joined combination, with X keysym names: 'Return', 'Tab',
+    /// 'ctrl+s', 'ctrl+shift+t', 'alt+F4'. Modifiers are shift, ctrl, alt and super.
+    text: String,
+    /// How many times to press it (default 1).
+    #[schemars(range(min = 1, max = 100))]
+    repeat: Option<u32>,
+}
+
 #[tool_router]
 impl Server {
     fn new(jobs: Sender<Job>) -> Self {
@@ -168,6 +264,35 @@ impl Server {
         result.await.map_err(|_| stopped())
     }
 
+    /// Runs input on the compositor thread. Input errors are tool errors.
+    async fn input(
+        &self,
+        f: impl FnOnce(&mut Tessera) -> Result<(), InputError> + Send + 'static,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(input_result(self.run(f).await?))
+    }
+
+    async fn click(
+        &self,
+        params: ClickParams,
+        button: MouseButton,
+        count: u32,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        self.input(move |state| {
+            let modifiers = state.parse_keys(params.text.as_deref().unwrap_or_default())?;
+            point_at(state, id, params.coordinate)?;
+            press_keys(state, &modifiers);
+            for _ in 0..count {
+                state.pointer_button(button, ButtonState::Pressed);
+                state.pointer_button(button, ButtonState::Released);
+            }
+            release_keys(state, &modifiers);
+            Ok(())
+        })
+        .await
+    }
+
     /// Starts a graphical program inside the compositor.
     #[tool]
     async fn start_app(
@@ -185,7 +310,7 @@ impl Server {
     }
 
     /// Lists the open windows.
-    #[tool]
+    #[tool(annotations(read_only_hint = true))]
     async fn list_windows(&self) -> Result<Json<WindowList>, McpError> {
         let windows = self
             .run(|state| {
@@ -205,7 +330,8 @@ impl Server {
     }
 
     /// Takes a screenshot of a window, including its open popups such as menus.
-    #[tool]
+    /// Coordinates for the window's input tools are in this image's pixel space.
+    #[tool(annotations(read_only_hint = true))]
     async fn screenshot(
         &self,
         Parameters(params): Parameters<ScreenshotParams>,
@@ -230,6 +356,188 @@ impl Server {
             BASE64.encode(png),
             "image/png",
         )]))
+    }
+
+    /// Clicks the left mouse button in a window at [x, y] (pixel space of that window's
+    /// latest screenshot), or at the window's current pointer position if coordinate is
+    /// omitted.
+    #[tool]
+    async fn left_click(
+        &self,
+        Parameters(params): Parameters<ClickParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.click(params, MouseButton::Left, 1).await
+    }
+
+    /// Clicks the right mouse button in a window, like left_click.
+    #[tool]
+    async fn right_click(
+        &self,
+        Parameters(params): Parameters<ClickParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.click(params, MouseButton::Right, 1).await
+    }
+
+    /// Clicks the middle mouse button in a window, like left_click.
+    #[tool]
+    async fn middle_click(
+        &self,
+        Parameters(params): Parameters<ClickParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.click(params, MouseButton::Middle, 1).await
+    }
+
+    /// Double-clicks the left mouse button in a window, like left_click.
+    #[tool]
+    async fn double_click(
+        &self,
+        Parameters(params): Parameters<ClickParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.click(params, MouseButton::Left, 2).await
+    }
+
+    /// Triple-clicks the left mouse button in a window, like left_click.
+    #[tool]
+    async fn triple_click(
+        &self,
+        Parameters(params): Parameters<ClickParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.click(params, MouseButton::Left, 3).await
+    }
+
+    /// Presses the left mouse button at start_coordinate in a window, moves the pointer
+    /// to coordinate and releases the button there (pixel space of that window's latest
+    /// screenshot).
+    #[tool]
+    async fn left_click_drag(
+        &self,
+        Parameters(params): Parameters<DragParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        let start = to_point(params.start_coordinate);
+        let end = to_point(params.coordinate);
+        let pressed = self
+            .run(move |state| {
+                let modifiers = state.parse_keys(params.text.as_deref().unwrap_or_default())?;
+                state.focus_window(id)?;
+                state.pointer_move(id, start)?;
+                press_keys(state, &modifiers);
+                state.pointer_button(MouseButton::Left, ButtonState::Pressed);
+                Ok(modifiers)
+            })
+            .await?;
+        let modifiers = match pressed {
+            Ok(modifiers) => modifiers,
+            Err(err) => return Ok(input_result(Err(err))),
+        };
+
+        // Move in steps, with time in between, so the app sees a drag (and has time to
+        // start drag and drop) rather than a jump
+        let mut result = Ok(());
+        for step in 1..=DRAG_STEPS {
+            tokio::time::sleep(DRAG_STEP_DELAY).await;
+            let t = f64::from(step) / f64::from(DRAG_STEPS);
+            let position = Point::from((
+                start.x + (end.x - start.x) * t,
+                start.y + (end.y - start.y) * t,
+            ));
+            result = self
+                .run(move |state| state.pointer_move(id, position))
+                .await?;
+            if result.is_err() {
+                break;
+            }
+        }
+
+        self.run(move |state| {
+            state.pointer_button(MouseButton::Left, ButtonState::Released);
+            release_keys(state, &modifiers);
+        })
+        .await?;
+        Ok(input_result(result))
+    }
+
+    /// Moves the pointer in a window to [x, y] (pixel space of that window's latest
+    /// screenshot), for example to show a tooltip.
+    #[tool]
+    async fn mouse_move(
+        &self,
+        Parameters(params): Parameters<MouseMoveParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        self.input(move |state| point_at(state, id, Some(params.coordinate)))
+            .await
+    }
+
+    /// Scrolls with the mouse wheel in a window at [x, y] (pixel space of that window's
+    /// latest screenshot), or at the window's current pointer position if coordinate is
+    /// omitted.
+    #[tool]
+    async fn scroll(
+        &self,
+        Parameters(params): Parameters<ScrollParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        if !(1..=100).contains(&params.scroll_amount) {
+            return Ok(tool_error("scroll_amount must be from 1 to 100"));
+        }
+        let (axis, sign) = match params.scroll_direction {
+            ScrollDirection::Up => (Axis::Vertical, -1),
+            ScrollDirection::Down => (Axis::Vertical, 1),
+            ScrollDirection::Left => (Axis::Horizontal, -1),
+            ScrollDirection::Right => (Axis::Horizontal, 1),
+        };
+        let steps = sign * params.scroll_amount as i32;
+        self.input(move |state| {
+            let modifiers = state.parse_keys(params.text.as_deref().unwrap_or_default())?;
+            point_at(state, id, params.coordinate)?;
+            press_keys(state, &modifiers);
+            state.pointer_scroll(axis, steps);
+            release_keys(state, &modifiers);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Types text into a window, at whatever has keyboard focus inside it.
+    #[tool(name = "type")]
+    async fn type_text(
+        &self,
+        Parameters(params): Parameters<TypeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        self.input(move |state| {
+            state.focus_window(id)?;
+            state.type_text(&params.text)
+        })
+        .await
+    }
+
+    /// Presses a key or key combination in a window, sent to whatever has keyboard
+    /// focus inside it.
+    #[tool]
+    async fn key(
+        &self,
+        Parameters(params): Parameters<KeyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        let repeat = params.repeat.unwrap_or(1);
+        if !(1..=100).contains(&repeat) {
+            return Ok(tool_error("repeat must be from 1 to 100"));
+        }
+        self.input(move |state| {
+            let keys = state.parse_keys(&params.text)?;
+            if keys.is_empty() {
+                return Err(InputError::UnknownKey(params.text));
+            }
+            state.focus_window(id)?;
+            for _ in 0..repeat {
+                press_keys(state, &keys);
+                release_keys(state, &keys);
+            }
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -268,4 +576,45 @@ fn start_app(state: &Tessera, program: &str, args: &[String]) -> Result<u32, Str
         }
     });
     Ok(pid)
+}
+
+fn to_point([x, y]: Coordinate) -> Point<f64, Physical> {
+    Point::from((f64::from(x), f64::from(y)))
+}
+
+/// Gives a window keyboard focus and puts the pointer in it, at `coordinate` or back
+/// where it was.
+fn point_at(
+    state: &mut Tessera,
+    id: WindowId,
+    coordinate: Option<Coordinate>,
+) -> Result<(), InputError> {
+    state.focus_window(id)?;
+    match coordinate {
+        Some(coordinate) => state.pointer_move(id, to_point(coordinate)),
+        None => state.pointer_reenter(id),
+    }
+}
+
+fn press_keys(state: &mut Tessera, keys: &[Keycode]) {
+    for &key in keys {
+        state.key(key, KeyState::Pressed);
+    }
+}
+
+fn release_keys(state: &mut Tessera, keys: &[Keycode]) {
+    for &key in keys.iter().rev() {
+        state.key(key, KeyState::Released);
+    }
+}
+
+fn tool_error(message: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(message.into())])
+}
+
+fn input_result(result: Result<(), InputError>) -> CallToolResult {
+    match result {
+        Ok(()) => CallToolResult::success(vec![ContentBlock::text("OK")]),
+        Err(err) => tool_error(err.to_string()),
+    }
 }

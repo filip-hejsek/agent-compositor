@@ -94,7 +94,6 @@ impl Tessera {
 
         let result = render_window(
             &self.output,
-            self.start_time.elapsed(),
             &window,
             renderer,
             &mut framebuffer,
@@ -116,6 +115,7 @@ impl Tessera {
             .map_err(render_error)?
             .to_vec();
         unpremultiply(&mut pixels);
+        self.record_screenshot(id, size);
 
         Ok(Screenshot {
             width: size.w as u32,
