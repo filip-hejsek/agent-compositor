@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 description = "A Wayland compositor for AI agents, with an embedded MCP server"
-license = "MIT"
-repository = "https://github.com/filip-hejsek/agent-compositor"
 readme = "README.md"
-keywords = ["wayland", "compositor", "mcp", "agent"]
+repository = "https://github.com/filip-hejsek/agent-compositor"
+license = "MIT"
+keywords = ["agent", "compositor", "mcp", "wayland"]
 categories = ["gui"]
 # Depends on Smithay from git, so it can't be published to crates.io
 publish = false
@@ -19,7 +19,7 @@ rmcp = { version = "3.9.0", features = ["transport-io"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tokio = { version = "1.54.1", features = ["rt", "macros", "sync"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 
@@ -28,7 +28,18 @@ git = "https://github.com/Smithay/smithay"
 rev = "65aa86fa5236e41775c313408102a5d5c2d1e2ca"
 default-features = false
 features = [
-    "wayland_frontend",
-    "desktop",
-    "renderer_pixman",
+  "desktop",
+  "renderer_pixman",
+  "wayland_frontend",
 ]
+
+[lints.clippy]
+dbg_macro = "warn"
+
+[lints.rust]
+unreachable_pub = "warn"
+
+# Backtraces keep file and line numbers; no variables for a debugger.
+# Reduces the size of target/.
+[profile.dev]
+debug = "line-tables-only"

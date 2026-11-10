@@ -7,7 +7,11 @@ use smithay::{
 use crate::Tessera;
 
 /// Creates a virtual output (there is no real screen behind it) and advertises it to clients.
-pub fn create_virtual_output(dh: &DisplayHandle, name: &str, size: Size<i32, Physical>) -> Output {
+pub(crate) fn create_virtual_output(
+    dh: &DisplayHandle,
+    name: &str,
+    size: Size<i32, Physical>,
+) -> Output {
     let mode = Mode {
         size,
         refresh: 60_000,
@@ -36,7 +40,7 @@ pub fn create_virtual_output(dh: &DisplayHandle, name: &str, size: Size<i32, Phy
 }
 
 /// The output's area in logical coordinates, with its top-left corner at (0, 0).
-pub fn logical_rect(output: &Output) -> Rectangle<i32, Logical> {
+pub(crate) fn logical_rect(output: &Output) -> Rectangle<i32, Logical> {
     let size = output
         .current_mode()
         .map(|mode| output.current_transform().transform_size(mode.size))

@@ -79,7 +79,7 @@ impl XdgShellHandler for Tessera {
 }
 
 /// Should be called on `WlSurface::commit`
-pub fn handle_commit(
+pub(super) fn handle_commit(
     popups: &mut PopupManager,
     windows: &[Window],
     events: &mut Vec<Event>,

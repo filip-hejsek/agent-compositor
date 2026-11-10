@@ -19,7 +19,7 @@ use smithay::{
 ///
 /// Works with any Smithay renderer (e.g. `PixmanRenderer` for CPU rendering to memory,
 /// or `GlesRenderer`). `time` is the time since the compositor started, for frame callbacks.
-pub fn render_window<'d, R>(
+pub(crate) fn render_window<'d, R>(
     output: &Output,
     time: Duration,
     window: &Window,

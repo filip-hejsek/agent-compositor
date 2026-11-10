@@ -11,3 +11,21 @@ BUGS.md; when tests fail or something behaves oddly, check BUGS.md first.
 Update the planning files in the same commit as the code change they
 describe. Keep entries short and current: they describe the code as it
 is, not its history.
+
+## Checks
+
+Before committing, all of these must pass:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps
+```
+
+## Style
+
+- Commits: short imperative subject line; add a body only when the why
+  isn't obvious.
+- Commit finished work without asking, once the checks pass; a commit can
+  be amended if more changes are needed.
