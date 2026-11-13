@@ -32,12 +32,13 @@ A larger output or scale 2 would break that.
 2. **Downscaling**: `Tessera` keeps rendering at full resolution; the MCP layer (or
    a library helper) downscales images whose long edge exceeds `max_screenshot`
    (default: 1568, safe for all models) or whose token count exceeds the budget.
-   Use the same resampling as `zoom` (task 03).
+   Use the same resampling as `zoom` (`resample` in `src/zoom.rs`).
 3. **Coordinate mapping**: the stale-screenshot frame (`ScreenshotFrame` in
    `src/input.rs`) stores the output scale today; generalize it to the factor from
    image pixels to logical pixels (output scale × downscale factor), and use it in
-   `pointer_move`, `cursor_position` and `zoom`. Coordinates from the model are in
-   the downscaled image's pixels.
+   `pointer_move`, `cursor_position` and `zoom` (`Tessera::zoom` already maps the
+   region through `frame.scale`). Coordinates from the model are in the downscaled
+   image's pixels.
 4. **Scale**: setting a scale on the output (`Output::change_current_state` with
    `Scale::Integer(2)` or fractional) makes clients render HiDPI buffers. The
    renderer already uses the output scale; check that screenshots, popups and input

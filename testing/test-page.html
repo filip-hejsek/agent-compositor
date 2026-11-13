@@ -17,6 +17,7 @@ document.addEventListener('keydown', e => { if (e.ctrlKey || e.key.length>1) rep
 document.getElementById('list').onscroll = e => report('scroll=' + e.target.scrollTop);
 later.onclick = () => setTimeout(() => { out.textContent = 'LATER'; report('later'); }, 150);
 spin.onclick = () => { out.textContent = 'SPIN'; out.classList.add('spin'); report('spin'); };
+document.addEventListener('keydown', e => { if (e.key == 'F2') window.resizeTo(600, 400); });
 sel.onchange = () => report('sel=' + sel.value);
 document.addEventListener('contextmenu', e => { e.preventDefault(); report('ctx'); });
 document.addEventListener('mouseup', e => { const s = getSelection().toString(); if (s) report('sel-text=' + s.slice(0,20)); });

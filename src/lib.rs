@@ -19,7 +19,9 @@ mod output;
 mod render;
 mod screenshot;
 mod state;
+mod zoom;
 
 pub use input::{InputError, MouseButton};
 pub use screenshot::{Screenshot, ScreenshotError};
 pub use state::{ClientState, Commits, Event, Tessera, WindowId, WindowInfo};
+pub use zoom::{MAX_ZOOM, Zoom, ZoomError};

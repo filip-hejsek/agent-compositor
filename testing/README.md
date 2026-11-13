@@ -7,13 +7,13 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
 - `mcp_client.py`: a minimal MCP client over stdio (`Client.call`, `start_app`,
   `windows`, `wait_for_window`, `screenshot`, and `save_image` for images in any result). Apps started with `start_app` run in this
   directory.
-- `smoke_test.py`: checks `start_app` and the input tools against both test apps. Run it after any
+- `smoke_test.py`: checks `start_app`, `zoom` and the input tools against both test apps. Run it after any
   change to input or rendering.
 - `gtk-test-app.c`: a GTK 3 window (menu bar, entry, button, scrolled list) that
   prints what it receives as `APP ...` lines into the compositor log.
 - `test-page.html`, opened by `chromium.sh`: a Chromium app window (entry, button,
   `<select>`, scrolled list, a button that changes the page after 150 ms and one
-  that starts an endless animation) that reports events in its window title, which
+  that starts an endless animation; F2 resizes the window) that reports events in its window title, which
   `list_windows` shows, and at the bottom of the page.
 
 ## Running

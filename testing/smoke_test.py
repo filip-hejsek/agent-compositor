@@ -42,6 +42,8 @@ def test_gtk():
         r = c.call("cursor_position", window_id=wid)
         check("no cursor_position before the pointer was there", r.get("isError"))
 
+        r = c.call("zoom", window_id=wid, region=[0, 0, 100, 30])
+        check("zoom needs a screenshot first", r.get("isError"))
         r = c.call("left_click", window_id=wid, coordinate=[200, 47], screenshot=True)
         check("click needs a screenshot first", r.get("isError"))
         # The failed click's screenshot counts, so the next click works
@@ -49,6 +51,22 @@ def test_gtk():
 
         r = c.call("left_click", window_id=wid, coordinate=[200, 47])
         check("click after the failed click's screenshot", not r.get("isError"))
+
+        r = c.call("zoom", window_id=wid, region=[0, 0, 160, 30])
+        check(
+            "zoom on the menu bar",
+            r["content"][0]["text"] == "Region [0, 0, 160, 30] at 8×"
+            and save_image(r, "gtk-zoom.png"),
+        )
+        r = c.call("zoom", window_id=wid, region=[0, 100, 200, 220])
+        check("zoom fits the output", r["content"][0]["text"].endswith(" at 6×"))
+        for region, label in [
+            ([50, 10, 10, 20], "inverted"),
+            ([10, 10, 10, 20], "empty"),
+            ([0, 0, 401, 10], "outside"),
+        ]:
+            r = c.call("zoom", window_id=wid, region=region)
+            check(f"zoom on an {label} region is an error", r.get("isError"))
         c.call("type", window_id=wid, text="Hi ř€$")
         check("type", 'APP entry "Hi ř€$"' in app_lines())
         c.call("key", window_id=wid, text="ctrl+a")
@@ -135,6 +153,9 @@ def test_chromium():
         def title():
             return next(w["title"] for w in c.windows() if w["id"] == wid)
 
+        r = c.call("zoom", window_id=wid, region=[0, 50, 200, 200])
+        check("zoom on list rows", save_image(r, "chromium-zoom.png"))
+        # Zooming doesn't change the coordinates: this click must hit the entry
         c.call("left_click", window_id=wid, coordinate=[150, 42])
         c.call("type", window_id=wid, text="Hello, wörld! ř€")
         check("type", title().endswith("entry=Hello, wörld! ř€"))
@@ -180,6 +201,14 @@ def test_chromium():
         check("out of bounds is an error", r.get("isError"))
         r = c.call("key", window_id=wid, text="NoSuchKey")
         check("unknown key is an error", r.get("isError"))
+
+        # The page resizes its window on F2
+        c.call("key", window_id=wid, text="F2")
+        r = c.call("zoom", window_id=wid, region=[0, 0, 100, 100])
+        check(
+            "zoom after a resize is an error",
+            r.get("isError") and "resized" in r["content"][0]["text"],
+        )
 
 
 def test_start_app():

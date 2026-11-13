@@ -6,7 +6,6 @@ has detailed instructions in [tasks/](tasks/README.md).
 
 ## Tasks
 
-3. [`zoom`](tasks/03-zoom.md)
 4. [Window info and management](tasks/04-window-info-and-management.md): more
    `list_windows` fields, `close_window`, `resize_window`, PID types, stopped
    compositor errors

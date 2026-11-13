@@ -145,10 +145,11 @@ pub(crate) struct WindowInput {
 
 /// What screenshot coordinates of a window refer to.
 #[derive(Debug, Clone, Copy)]
-struct ScreenshotFrame {
-    image_size: Size<i32, Physical>,
+pub(crate) struct ScreenshotFrame {
+    pub(crate) image_size: Size<i32, Physical>,
     geometry_size: Size<i32, Logical>,
-    scale: f64,
+    /// The output's scale: screenshot pixels per logical pixel.
+    pub(crate) scale: f64,
 }
 
 /// The state of the seat's pointer and keyboard that limits where input can go.
@@ -277,6 +278,25 @@ impl Tessera {
     ) -> Result<(), InputError> {
         let window = self.existing_window(id)?;
         self.seat_input.check_pointer(id)?;
+        let frame = self.screenshot_frame(id, &window)?;
+        let size = frame.image_size.to_f64();
+        if position.x < 0.0 || position.y < 0.0 || position.x >= size.w || position.y >= size.h {
+            return Err(InputError::OutOfBounds {
+                width: frame.image_size.w as u32,
+                height: frame.image_size.h as u32,
+            });
+        }
+        self.move_pointer(id, &window, position.to_logical(frame.scale));
+        Ok(())
+    }
+
+    /// The window's last screenshot, if coordinates in it are still valid: the window
+    /// hasn't changed size or scale since.
+    pub(crate) fn screenshot_frame(
+        &self,
+        id: WindowId,
+        window: &Window,
+    ) -> Result<ScreenshotFrame, InputError> {
         let frame = self
             .window_input
             .get(&id)
@@ -286,15 +306,7 @@ impl Tessera {
         if window.geometry().size != frame.geometry_size || scale != frame.scale {
             return Err(InputError::Resized);
         }
-        let size = frame.image_size.to_f64();
-        if position.x < 0.0 || position.y < 0.0 || position.x >= size.w || position.y >= size.h {
-            return Err(InputError::OutOfBounds {
-                width: frame.image_size.w as u32,
-                height: frame.image_size.h as u32,
-            });
-        }
-        self.move_pointer(id, &window, position.to_logical(scale));
-        Ok(())
+        Ok(frame)
     }
 
     /// Moves the pointer back to where it last was in a window, for example after it

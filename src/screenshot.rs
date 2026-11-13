@@ -13,7 +13,7 @@ use smithay::{
 
 use crate::{Tessera, WindowId, render::render_window};
 
-/// A rendered image of a window.
+/// A rendered image of a window, or of part of one.
 pub struct Screenshot {
     pub width: u32,
     pub height: u32,
@@ -73,6 +73,21 @@ impl Tessera {
     /// The image covers the window geometry (which excludes client-side shadows),
     /// extended right and down to fit popups, up to the size of the output.
     pub fn screenshot(&mut self, id: WindowId) -> Result<Screenshot, ScreenshotError> {
+        let mut screenshot = self.render_window_image(id)?;
+        unpremultiply(&mut screenshot.pixels);
+        self.record_screenshot(
+            id,
+            (screenshot.width as i32, screenshot.height as i32).into(),
+        );
+        Ok(screenshot)
+    }
+
+    /// Renders a window like [`Tessera::screenshot`], without recording the frame for
+    /// pointer positions. The pixels are premultiplied, at the output's scale.
+    pub(crate) fn render_window_image(
+        &mut self,
+        id: WindowId,
+    ) -> Result<Screenshot, ScreenshotError> {
         let window = self
             .window(id)
             .ok_or(ScreenshotError::NoSuchWindow)?
@@ -121,12 +136,10 @@ impl Tessera {
             )
             .map_err(render_error)?;
         // Abgr8888 is R, G, B, A in memory order (little endian packing)
-        let mut pixels = renderer
+        let pixels = renderer
             .map_texture(&mapping)
             .map_err(render_error)?
             .to_vec();
-        unpremultiply(&mut pixels);
-        self.record_screenshot(id, size);
 
         Ok(Screenshot {
             width: size.w as u32,
@@ -147,7 +160,7 @@ fn screenshot_bounds(window: &Window) -> Rectangle<i32, Logical> {
     bounds
 }
 
-fn unpremultiply(rgba: &mut [u8]) {
+pub(crate) fn unpremultiply(rgba: &mut [u8]) {
     for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = pixel[3] as u32;
         if alpha == 0 {

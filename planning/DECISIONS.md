@@ -17,7 +17,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`,
-  `take_events()`, `window_info()`, `commits()`, `screenshot()`, `refresh()`, and the input methods
+  `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `refresh()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `key()`, ...). Drivers (the
   MCP server, `examples/stdin.rs`) are built only on that API.
 
@@ -103,8 +103,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   wrapped doc comments are joined. Doc comments can stay wrapped in the code.
 - The input tools copy the names and parameters of Anthropic's computer use tool
   (`computer_toolset_20260801`), with a `window_id` added, because Claude is trained
-  on them. All exist except `zoom` (task 03); tools that aren't implemented are left
-  out rather than exposed and failing. `cursor_position` returns `X=…, Y=…` in
+  on them. All of them exist. `cursor_position` returns `X=…, Y=…` in
   screenshot pixels, rounded. `left_mouse_down` and `left_mouse_up` act at the
   pointer's position, as in the computer use tool. `hold_key` and `wait` take
   durations in seconds as floats, more than 0 and at most 300 (the computer use
@@ -148,6 +147,22 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   presses in a row). `start_app` then returns structured content plus an image, so
   its output schema is set explicitly (`schema_for_output`) rather than through
   `Json`.
+- `zoom` takes `region` as `[x0, y0, x1, y1]` in the pixel space of the window's
+  latest screenshot, with `x1, y1` exclusive, as in most image APIs. It needs a
+  valid screenshot (same check as pointer positions, `Tessera::screenshot_frame`)
+  but doesn't record one, so later coordinates still refer to the full screenshot,
+  as in the computer use tool. It renders the window anew rather than cropping the
+  last screenshot, which the server doesn't keep; pixels outside the new render (a
+  popup closed since) are transparent. The region is scaled to fit the output size
+  (1280×720) with its aspect ratio kept, by at most 8× (`MAX_ZOOM`), since tiny
+  regions only become big blurs. The result is a text line (`Region [x0, y0, x1, y1]
+  at 4.27×`) and the PNG.
+- Zoom scales with a hand-written separable Catmull-Rom filter on premultiplied
+  pixels (`src/zoom.rs`), widened when shrinking, rather than the `image` or
+  `fast_image_resize` crates: about 80 lines and no dependency. Compared on GTK
+  list text at 6×, nearest neighbour showed blocky, uneven glyphs; Catmull-Rom
+  reads cleanly. The factor isn't rounded to an integer, so the image fills the
+  output.
 - `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
   and have time to start drag and drop. Other actions send all their events at once.
 

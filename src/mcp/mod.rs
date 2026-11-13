@@ -37,7 +37,7 @@ use smithay::{
 };
 use tokio::sync::oneshot;
 
-use crate::{Commits, Event, InputError, MouseButton, Tessera, WindowId};
+use crate::{Commits, Event, InputError, MouseButton, Screenshot, Tessera, WindowId};
 
 mod schema;
 
@@ -54,7 +54,8 @@ has redrawn and settled (after at most about a second), so the screenshot shows 
 the effect. Pass screenshot: true to start_app or an input tool to get the \
 screenshot in the same call. The window you act on gets keyboard \
 focus, and keys go to whatever has focus inside it. Keyboard shortcuts are often \
-more reliable than the mouse, for example for dropdowns and scrolling.";
+more reliable than the mouse, for example for dropdowns and scrolling. Use zoom \
+to read small text.";
 
 /// Steps of the pointer between the ends of a drag, and the time between them.
 const DRAG_STEPS: u32 = 10;
@@ -248,6 +249,15 @@ struct HoldKeyParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ZoomParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// [x0, y0, x1, y1]: the top-left corner and the bottom-right corner (exclusive)
+    /// in the pixel space of this window's latest screenshot.
+    region: [u32; 4],
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WaitParams {
     /// How long to wait, in seconds (more than 0, at most 300).
     #[schemars(range(min = 0, max = 300))]
@@ -422,19 +432,10 @@ impl Server {
         &self,
         id: WindowId,
     ) -> Result<Result<ContentBlock, String>, McpError> {
-        let screenshot = match self.run(move |state| state.screenshot(id)).await? {
-            Ok(screenshot) => screenshot,
-            Err(err) => return Ok(Err(format!("window {id}: {err}"))),
-        };
-        // Encoding is slow for big windows, so keep it off the server's thread
-        let png = tokio::task::spawn_blocking(move || {
-            let mut png = Vec::new();
-            screenshot.write_png(Cursor::new(&mut png)).map(|()| png)
-        })
-        .await
-        .map_err(|err| McpError::internal_error(err.to_string(), None))?
-        .map_err(|err| McpError::internal_error(err.to_string(), None))?;
-        Ok(Ok(ContentBlock::image(BASE64.encode(png), "image/png")))
+        match self.run(move |state| state.screenshot(id)).await? {
+            Ok(screenshot) => Ok(Ok(png_content(screenshot).await?)),
+            Err(err) => Ok(Err(format!("window {id}: {err}"))),
+        }
     }
 
     /// Waits until a window has reacted to input and gone quiet, or it is clear it
@@ -628,6 +629,34 @@ impl Server {
                 Err(message) => tool_error(message),
             },
         )
+    }
+
+    /// Returns an enlarged image of a region of a window, to read small text or see
+    /// small controls. Coordinates for other tools stay in the pixel space of the
+    /// latest screenshot, not of this image.
+    #[tool(annotations(read_only_hint = true))]
+    async fn zoom(
+        &self,
+        Parameters(params): Parameters<ZoomParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        let [x0, y0, x1, y1] = params.region.map(|c| c.min(i32::MAX as u32) as i32);
+        let zoom = self
+            .run(move |state| state.zoom(id, (x0, y0).into(), (x1, y1).into()))
+            .await?;
+        let zoom = match zoom {
+            Ok(zoom) => zoom,
+            Err(err) => return Ok(tool_error(err.to_string())),
+        };
+        let text = format!(
+            "Region [{x0}, {y0}, {x1}, {y1}] at {}×",
+            format_factor(zoom.factor)
+        );
+        let image = png_content(zoom.image).await?;
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(text),
+            image,
+        ]))
     }
 
     /// Clicks the left mouse button in a window at [x, y] (pixel space of that window's
@@ -1036,6 +1065,25 @@ fn checked_duration(seconds: f64) -> Result<Duration, String> {
     }
 }
 
+/// Encodes an image as PNG image content.
+async fn png_content(image: Screenshot) -> Result<ContentBlock, McpError> {
+    // Encoding is slow for big windows, so keep it off the server's thread
+    let png = tokio::task::spawn_blocking(move || {
+        let mut png = Vec::new();
+        image.write_png(Cursor::new(&mut png)).map(|()| png)
+    })
+    .await
+    .map_err(|err| McpError::internal_error(err.to_string(), None))?
+    .map_err(|err| McpError::internal_error(err.to_string(), None))?;
+    Ok(ContentBlock::image(BASE64.encode(png), "image/png"))
+}
+
+/// A zoom factor with at most two decimals: `4`, `2.5`, `4.27`.
+fn format_factor(factor: f64) -> String {
+    let text = format!("{factor:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 fn to_point([x, y]: Coordinate) -> Point<f64, Physical> {
     Point::from((f64::from(x), f64::from(y)))
 }
@@ -1074,5 +1122,18 @@ fn input_result(result: Result<(), InputError>) -> CallToolResult {
     match result {
         Ok(()) => CallToolResult::success(vec![ContentBlock::text("OK")]),
         Err(err) => tool_error(err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn factors() {
+        assert_eq!(format_factor(4.0), "4");
+        assert_eq!(format_factor(2.5), "2.5");
+        assert_eq!(format_factor(1280.0 / 300.0), "4.27");
+        assert_eq!(format_factor(0.999), "1");
     }
 }

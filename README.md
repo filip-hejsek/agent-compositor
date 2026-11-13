@@ -61,6 +61,7 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `key` | Presses a key or combination (`text`, such as `Return` or `ctrl+s`), `repeat` times. |
 | `hold_key` | Holds a key or combination (`text`) down for `duration` seconds (up to 300), then releases it. |
 | `left_mouse_down`, `left_mouse_up` | Presses or releases the left button where the pointer is; move it with `mouse_move` in between. |
+| `zoom` | Returns an enlarged image of `region` (`[x0, y0, x1, y1]` in screenshot pixels), to read small text. |
 | `cursor_position` | Returns the pointer's position in the window, in screenshot pixels. |
 | `wait` | Waits `duration` seconds (up to 300). |
 
