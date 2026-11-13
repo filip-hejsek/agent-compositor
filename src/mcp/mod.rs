@@ -5,7 +5,14 @@
 //! compositor as closures over a calloop channel, and their results come back over a
 //! oneshot channel. The compositor stops when the MCP client disconnects.
 
-use std::{error::Error, io::Cursor, os::fd::AsFd, process::Stdio, thread, time::Duration};
+use std::{
+    error::Error,
+    io::Cursor,
+    os::fd::AsFd,
+    process::Stdio,
+    thread,
+    time::{Duration, Instant},
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use rmcp::{
@@ -30,7 +37,7 @@ use smithay::{
 };
 use tokio::sync::oneshot;
 
-use crate::{Event, InputError, MouseButton, Tessera, WindowId};
+use crate::{Commits, Event, InputError, MouseButton, Tessera, WindowId};
 
 mod schema;
 
@@ -41,13 +48,25 @@ time after its app starts, so call list_windows again if it is not there yet.
 
 There is no global screen: every window has its own coordinate space. Always pass \
 window_id, and only use coordinates from that window's latest screenshot. Take a \
-screenshot after acting to check the result. The window you act on gets keyboard \
+screenshot after acting to check the result: input tools return once the window \
+has redrawn and settled (after at most about a second), so the screenshot shows \
+the effect. The window you act on gets keyboard \
 focus, and keys go to whatever has focus inside it. Keyboard shortcuts are often \
 more reliable than the mouse, for example for dropdowns and scrolling.";
 
 /// Steps of the pointer between the ends of a drag, and the time between them.
 const DRAG_STEPS: u32 = 10;
 const DRAG_STEP_DELAY: Duration = Duration::from_millis(10);
+
+/// After an input action, the tool waits for the window to settle: until it has
+/// redrawn and then been idle for `SETTLE_IDLE`, or it hasn't redrawn within
+/// `SETTLE_FIRST_COMMIT` (the action changed nothing visible, or opened another
+/// window), or `SETTLE_MAX` has passed (it is animating). See planning/DECISIONS.md.
+const SETTLE_IDLE: Duration = Duration::from_millis(200);
+const SETTLE_FIRST_COMMIT: Duration = Duration::from_millis(300);
+const SETTLE_MAX: Duration = Duration::from_secs(1);
+/// How often to check for commits while settling.
+const SETTLE_POLL: Duration = Duration::from_millis(10);
 
 /// A piece of work for the compositor thread.
 type Job = Box<dyn FnOnce(&mut Tessera) + Send>;
@@ -268,12 +287,59 @@ impl Server {
         result.await.map_err(|_| stopped())
     }
 
-    /// Runs input on the compositor thread. Input errors are tool errors.
+    /// Runs input for a window on the compositor thread, then waits for the window to
+    /// settle. Input errors are tool errors.
     async fn input(
         &self,
+        id: WindowId,
         f: impl FnOnce(&mut Tessera) -> Result<(), InputError> + Send + 'static,
     ) -> Result<CallToolResult, McpError> {
-        Ok(input_result(self.run(f).await?))
+        let (result, commits) = self.run(move |state| (f(state), state.commits(id))).await?;
+        if result.is_ok() {
+            self.settle(id, commits).await?;
+        }
+        Ok(input_result(result))
+    }
+
+    /// Waits until a window has reacted to input and gone quiet, or it is clear it
+    /// won't, given its commits right after the input was sent.
+    ///
+    /// The commits must be read in the same job as the input, so none are missed.
+    async fn settle(&self, id: WindowId, commits: Option<Commits>) -> Result<(), McpError> {
+        let Some(before) = commits else {
+            return Ok(());
+        };
+        let start = Instant::now();
+        // When a commit was first seen, for tuning the constants
+        let mut first_commit = None;
+        let outcome = loop {
+            tokio::time::sleep(SETTLE_POLL).await;
+            let Some(commits) = self.run(move |state| state.commits(id)).await? else {
+                break "window gone";
+            };
+            let now = Instant::now();
+            match commits.last {
+                Some(last) if commits.count > before.count => {
+                    first_commit.get_or_insert(now - start);
+                    if now - last >= SETTLE_IDLE {
+                        break "idle";
+                    }
+                }
+                _ if now - start >= SETTLE_FIRST_COMMIT => break "no commit",
+                _ => {}
+            }
+            if now - start >= SETTLE_MAX {
+                break "still drawing";
+            }
+        };
+        tracing::debug!(
+            %id,
+            outcome,
+            first_commit_ms = first_commit.map(|t| t.as_millis()),
+            elapsed_ms = start.elapsed().as_millis(),
+            "settled"
+        );
+        Ok(())
     }
 
     async fn click(
@@ -283,7 +349,7 @@ impl Server {
         count: u32,
     ) -> Result<CallToolResult, McpError> {
         let id = WindowId(params.window_id);
-        self.input(move |state| {
+        self.input(id, move |state| {
             let modifiers = state.parse_keys(params.text.as_deref().unwrap_or_default())?;
             point_at(state, id, params.coordinate)?;
             press_keys(state, &modifiers);
@@ -453,11 +519,16 @@ impl Server {
             }
         }
 
-        self.run(move |state| {
-            state.pointer_button(MouseButton::Left, ButtonState::Released);
-            release_keys(state, &modifiers);
-        })
-        .await?;
+        let commits = self
+            .run(move |state| {
+                state.pointer_button(MouseButton::Left, ButtonState::Released);
+                release_keys(state, &modifiers);
+                state.commits(id)
+            })
+            .await?;
+        if result.is_ok() {
+            self.settle(id, commits).await?;
+        }
         Ok(input_result(result))
     }
 
@@ -469,8 +540,10 @@ impl Server {
         Parameters(params): Parameters<MouseMoveParams>,
     ) -> Result<CallToolResult, McpError> {
         let id = WindowId(params.window_id);
-        self.input(move |state| point_at(state, id, Some(params.coordinate)))
-            .await
+        self.input(id, move |state| {
+            point_at(state, id, Some(params.coordinate))
+        })
+        .await
     }
 
     /// Scrolls with the mouse wheel in a window at [x, y] (pixel space of that window's
@@ -492,7 +565,7 @@ impl Server {
             ScrollDirection::Right => (Axis::Horizontal, 1),
         };
         let steps = sign * params.scroll_amount as i32;
-        self.input(move |state| {
+        self.input(id, move |state| {
             let modifiers = state.parse_keys(params.text.as_deref().unwrap_or_default())?;
             point_at(state, id, params.coordinate)?;
             press_keys(state, &modifiers);
@@ -510,7 +583,7 @@ impl Server {
         Parameters(params): Parameters<TypeParams>,
     ) -> Result<CallToolResult, McpError> {
         let id = WindowId(params.window_id);
-        self.input(move |state| {
+        self.input(id, move |state| {
             state.focus_window(id)?;
             state.type_text(&params.text)
         })
@@ -529,7 +602,7 @@ impl Server {
         if !(1..=100).contains(&repeat) {
             return Ok(tool_error("repeat must be from 1 to 100"));
         }
-        self.input(move |state| {
+        self.input(id, move |state| {
             let keys = state.parse_keys(&params.text)?;
             if keys.is_empty() {
                 return Err(InputError::UnknownKey(params.text));

@@ -26,7 +26,6 @@ def test_gtk():
     log = "gtk.log"
 
     def app_lines():
-        time.sleep(0.4)
         with open(log) as f:
             lines = [line.strip() for line in f if line.startswith("APP ")]
         new = lines[app_lines.seen :]
@@ -62,12 +61,12 @@ def test_gtk():
         check("scroll", "APP scroll 150" in app_lines())
 
         c.call("left_click", window_id=wid, coordinate=[20, 13])
-        time.sleep(0.4)
         c.screenshot(wid, "gtk-menu.png")
+        # GTK ignores clicks on menu items within about 0.5 s of the menu opening
+        time.sleep(0.3)
         c.call("left_click", window_id=wid, coordinate=[48, 67])
         check("menu item by click", "APP menu Save" in app_lines())
         c.call("left_click", window_id=wid, coordinate=[20, 13])
-        time.sleep(0.4)
         c.call("key", window_id=wid, text="Down", repeat=3)
         c.call("key", window_id=wid, text="Return")
         check("menu item by keyboard", "APP menu Quit" in app_lines())
@@ -82,7 +81,6 @@ def test_chromium():
         c.screenshot(wid, "chromium-0.png")
 
         def title():
-            time.sleep(0.4)
             return next(w["title"] for w in c.windows() if w["id"] == wid)
 
         c.call("left_click", window_id=wid, coordinate=[150, 42])
@@ -103,11 +101,21 @@ def test_chromium():
         check("left_click_drag", "sel-text=Row 0" in title())
 
         c.call("left_click", window_id=wid, coordinate=[433, 42])
-        time.sleep(0.5)
         c.screenshot(wid, "chromium-select.png")
         c.call("left_click", window_id=wid, coordinate=[428, 118])
         # The page also logs the selected text on mouseup, after the option
         check("select option in popup", "sel=Three" in title())
+
+        # The page changes 150 ms after the click, after the button has redrawn
+        c.call("left_click", window_id=wid, coordinate=[497, 42])
+        check("settle waits for a delayed change", title().endswith("later"))
+        # An endless animation: settling gives up after about a second
+        start = time.monotonic()
+        c.call("left_click", window_id=wid, coordinate=[551, 42])
+        elapsed = time.monotonic() - start
+        check(f"settle gives up on animations ({elapsed:.2f} s)", 0.9 < elapsed < 1.5)
+        check("spin", title().endswith("spin"))
+        c.screenshot(wid, "chromium-spin.png")
 
         r = c.call("left_click", window_id=wid, coordinate=[5000, 10])
         check("out of bounds is an error", r.get("isError"))

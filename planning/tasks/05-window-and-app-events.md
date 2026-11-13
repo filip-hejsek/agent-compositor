@@ -48,7 +48,7 @@ that fails at startup leaves the agent calling `list_windows` in vain.
    after its content. Draining on any result reports everything exactly once, also
    events that happened while the agent was thinking (an app crashing), and windows
    that appear some time after `start_app`.
-   - Drain after settling (task 01) so a dialog opened by a click is reported with
+   - Drain after settling (`Server::settle`) so a dialog opened by a click is reported with
      that click, when it appears in time.
    - For `screenshot`, put the notes in a text block before the image.
    - Skip `WindowTitleChanged`; it is noisy (terminals, browsers loading). The

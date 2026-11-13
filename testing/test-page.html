@@ -1,7 +1,8 @@
-<!doctype html><html><head><title>ready</title><style>body{font:16px sans-serif;margin:8px} #list{height:200px;overflow:auto;border:1px solid #888} button,input,select{font-size:16px}</style></head>
+<!doctype html><html><head><title>ready</title><style>body{font:16px sans-serif;margin:8px} #out{display:inline-block} .spin{animation:spin 1s linear infinite} @keyframes spin{to{transform:rotate(360deg)}} #list{height:200px;overflow:auto;border:1px solid #888} button,input,select{font-size:16px}</style></head>
 <body>
 <input id="entry" style="width:300px"> <button id="btn">Click me</button>
 <select id="sel"><option>One</option><option>Two</option><option>Three</option></select>
+<button id="later">Later</button> <button id="spin">Spin</button> <span id="out"></span>
 <div id="list"></div>
 <p id="log"></p>
 <script>
@@ -14,6 +15,8 @@ entry.oninput = () => report('entry=' + entry.value);
 document.addEventListener('dblclick', e => report('dbl'));
 document.addEventListener('keydown', e => { if (e.ctrlKey || e.key.length>1) report('key=' + (e.ctrlKey?'ctrl+':'') + e.key); });
 document.getElementById('list').onscroll = e => report('scroll=' + e.target.scrollTop);
+later.onclick = () => setTimeout(() => { out.textContent = 'LATER'; report('later'); }, 150);
+spin.onclick = () => { out.textContent = 'SPIN'; out.classList.add('spin'); report('spin'); };
 sel.onchange = () => report('sel=' + sel.value);
 document.addEventListener('contextmenu', e => { e.preventDefault(); report('ctx'); });
 document.addEventListener('mouseup', e => { const s = getSelection().toString(); if (s) report('sel-text=' + s.slice(0,20)); });

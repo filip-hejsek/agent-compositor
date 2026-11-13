@@ -10,11 +10,14 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (real displays, hardware input, window decorations, a window manager) is left out.
 - End-to-end tests are Python scripts in `testing/` (an MCP client and test apps),
   not `cargo test`, because they need GTK and Chromium installed and are checked by
-  looking at screenshots as much as by assertions.
+  looking at screenshots as much as by assertions. Compositor behaviour that a few
+  protocol requests can show is tested in `tests/` with a `wayland-client` client on
+  a socketpair. Those tests need `XDG_RUNTIME_DIR`, since `Tessera::new` opens the
+  listening socket.
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`,
-  `take_events()`, `window_info()`, `screenshot()`, `refresh()`, and the input methods
+  `take_events()`, `window_info()`, `commits()`, `screenshot()`, `refresh()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `key()`, ...). Drivers (the
   MCP server, `examples/stdin.rs`) are built only on that API.
 
@@ -88,6 +91,30 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (`computer_toolset_20260801`), with a `window_id` added, because Claude is trained
   on them. Only the basic ones exist; tools that aren't implemented are left out
   rather than exposed and failing.
+- Input tools wait for the window to settle before returning, so a screenshot
+  right after shows the effect, and the next action doesn't race the UI. Built in,
+  without a parameter or a separate tool. The compositor counts commits per window
+  on all its surfaces (subsurfaces and nested popups too, so a menu opening counts)
+  and remembers the last one's time (`Tessera::commits`). The tool reads the count
+  in the same job as the input, then polls every 10 ms, without blocking the
+  compositor thread, until one of:
+  - the window committed and was then idle for 200 ms (`SETTLE_IDLE`);
+  - it didn't commit within 300 ms (`SETTLE_FIRST_COMMIT`): the action changed
+    nothing visible, or opened another window;
+  - 1 s passed (`SETTLE_MAX`): it is animating;
+  - the window is gone.
+
+  Measured with the test apps: the first commit comes 10–30 ms after input. Typical
+  actions return after 200–300 ms, actions that start a transition (GTK focus and
+  button animations, about 200 ms at 60 Hz) after about 400 ms, actions that change
+  nothing after 300 ms, and actions in an animating window (GTK smooth scrolling and
+  overlay scrollbars, CSS animations) after 1 s. The idle time is 200 ms rather than
+  100 ms because Chromium redraws a pressed button at once and a change 150 ms later
+  (`setTimeout`, the test page's Later button) would be missed. It stays below
+  cursor blink intervals (GTK 3: 400 ms off and 800 ms on, starting about 1 s after
+  input; Chromium: 600 ms), so blinking ends the wait rather than extending it to
+  `SETTLE_MAX`. Polling is fine at this granularity; a notification per window
+  wasn't needed.
 - `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
   and have time to start drag and drop. Other actions send all their events at once.
 

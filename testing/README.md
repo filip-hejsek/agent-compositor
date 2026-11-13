@@ -1,7 +1,8 @@
 # End-to-end testing
 
 Tools for driving the compositor through its MCP server with real apps. `cargo test`
-covers only unit tests; anything involving clients is tested with these.
+has unit tests and a few protocol-level tests with a minimal Wayland client
+(`tests/`); anything involving real apps is tested with these.
 
 - `mcp_client.py`: a minimal MCP client over stdio (`Client.call`, `windows`,
   `wait_for_window`, `screenshot`). Apps started with `start_app` run in this
@@ -11,7 +12,8 @@ covers only unit tests; anything involving clients is tested with these.
 - `gtk-test-app.c`: a GTK 3 window (menu bar, entry, button, scrolled list) that
   prints what it receives as `APP ...` lines into the compositor log.
 - `test-page.html`, opened by `chromium.sh`: a Chromium app window (entry, button,
-  `<select>`, scrolled list) that reports events in its window title, which
+  `<select>`, scrolled list, a button that changes the page after 150 ms and one
+  that starts an endless animation) that reports events in its window title, which
   `list_windows` shows, and at the bottom of the page.
 
 ## Running
@@ -56,5 +58,6 @@ with Client(log="run.log") as c:
   crash, check for leftover `chromium` and `gtk-test-app` processes.
 - Two Chromium windows in one profile belong to one process, so quick clicks at the
   same position in both count as a double click.
-- Wait a little (0.3–0.5 s) after an action before checking its effect, until the
-  compositor waits for apps to redraw itself (planning/tasks/01-settle-after-actions.md).
+- GTK 3 ignores a click on a menu item within about 0.5 s of the menu opening (as
+  it would for a person), and the menu stays open. Settling after the click that
+  opened the menu takes less than that.

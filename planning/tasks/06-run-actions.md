@@ -7,8 +7,8 @@ ending with a screenshot. MCP has no batching semantics: when Claude makes sever
 tool calls in one turn, the host decides how to run them (possibly concurrently, and
 without stopping after a failure). So ordered batches have to be a tool.
 
-Depends on task 01 (settling between steps), task 02 (all actions exist) and task 05
-(events during the batch). It can start before 02 and add actions later.
+Depends on task 02 (all actions exist) and task 05 (events during the batch). Input
+tools already wait for the window to settle (`Server::settle`, see DECISIONS.md). It can start before 02 and add actions later.
 
 ## Spec
 
@@ -74,8 +74,10 @@ an earlier computer action in this turn failed.`).
 - Coordinates in later steps refer to the screenshot taken before the batch. If an
   earlier step resizes the window, the stale-screenshot check fails that step; that
   is correct.
-- **Settle between steps** (task 01) for steps that change state; `wait` steps just
-  sleep.
+- **Settle between steps** for steps that change state (`Server::settle`); `wait`
+  steps just sleep. GTK 3 ignores a click on a menu item within about 0.5 s of the
+  menu opening, which settling alone doesn't cover: a batch that opens a menu and
+  clicks an item needs a `wait` in between, or keyboard navigation.
 - **No `screenshot`, `zoom` or `cursor_position` inside a batch**: only the final
   screenshot comes back anyway.
 - **Final screenshot**: of the last window acted on (`wait` doesn't count). It is a

@@ -22,4 +22,4 @@ mod state;
 
 pub use input::{InputError, MouseButton};
 pub use screenshot::{Screenshot, ScreenshotError};
-pub use state::{ClientState, Event, Tessera, WindowId, WindowInfo};
+pub use state::{ClientState, Commits, Event, Tessera, WindowId, WindowInfo};

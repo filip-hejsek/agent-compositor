@@ -1,8 +1,15 @@
-use std::{collections::HashMap, ffi::OsString, fmt, process::Command, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    fmt,
+    process::Command,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::renderer::pixman::PixmanRenderer,
-    desktop::{PopupManager, Window, space::SpaceElement},
+    desktop::{PopupManager, Window, find_popup_root_surface, space::SpaceElement},
     input::{Seat, SeatState},
     output::Output,
     reexports::{
@@ -14,10 +21,11 @@ use smithay::{
         wayland_server::{
             Display, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
+            protocol::wl_surface::WlSurface,
         },
     },
     wayland::{
-        compositor::{CompositorClientState, CompositorState, with_states},
+        compositor::{CompositorClientState, CompositorState, get_parent, with_states},
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
         shell::xdg::{XdgShellState, XdgToplevelSurfaceData},
@@ -47,6 +55,16 @@ pub enum Event {
     WindowDestroyed(WindowId),
 }
 
+/// How often a window has drawn, counting commits on all its surfaces: the toplevel,
+/// its subsurfaces and its popups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Commits {
+    /// Commits since the window was created.
+    pub count: u64,
+    /// When the last commit happened, if there was one.
+    pub last: Option<Instant>,
+}
+
 /// A snapshot of a window's properties.
 #[derive(Debug, Clone)]
 pub struct WindowInfo {
@@ -74,6 +92,8 @@ pub struct Tessera {
     pub(crate) renderer: Option<PixmanRenderer>,
     /// What each window's last screenshot covered, and where the pointer was in it.
     pub(crate) window_input: HashMap<WindowId, crate::input::WindowInput>,
+    /// Commits of each window, for waiting until it has redrawn.
+    pub(crate) commits: HashMap<WindowId, Commits>,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -152,6 +172,7 @@ impl Tessera {
             events: Vec::new(),
             renderer: None,
             window_input: HashMap::new(),
+            commits: HashMap::new(),
 
             compositor_state,
             xdg_shell_state,
@@ -206,6 +227,56 @@ impl Tessera {
         self.next_window_id += 1;
         window.user_data().insert_if_missing(|| id);
         self.windows.push(window);
+    }
+
+    /// How often a window has drawn so far, or `None` if there is no such window.
+    ///
+    /// Compare two snapshots to find out whether a window redrew in between, and
+    /// [`Commits::last`] to find out how long it has been idle.
+    pub fn commits(&self, id: WindowId) -> Option<Commits> {
+        self.window(id)?;
+        Some(self.commits.get(&id).copied().unwrap_or(Commits {
+            count: 0,
+            last: None,
+        }))
+    }
+
+    /// Counts a commit on a surface for the window it belongs to, if any.
+    pub(crate) fn record_commit(&mut self, surface: &WlSurface) {
+        let root = self.window_root_surface(surface);
+        let Some(id) = self
+            .windows
+            .iter()
+            .find(|w| w.toplevel().unwrap().wl_surface() == &root)
+            .map(window_id)
+        else {
+            return;
+        };
+        let commits = self.commits.entry(id).or_insert(Commits {
+            count: 0,
+            last: None,
+        });
+        commits.count += 1;
+        commits.last = Some(Instant::now());
+    }
+
+    /// The toplevel surface a surface belongs to, through subsurfaces and (nested)
+    /// popups. Returns the surface itself if it belongs to nothing.
+    fn window_root_surface(&self, surface: &WlSurface) -> WlSurface {
+        let root_of_subsurfaces = |surface: &WlSurface| {
+            let mut root = surface.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            root
+        };
+        let root = root_of_subsurfaces(surface);
+        // Popups aren't subsurfaces; their parent is another popup or the toplevel
+        match self.popups.find_popup(&root) {
+            Some(popup) => find_popup_root_surface(&popup)
+                .map_or(root, |popup_root| root_of_subsurfaces(&popup_root)),
+            None => root,
+        }
     }
 
     pub fn window(&self, id: WindowId) -> Option<&Window> {

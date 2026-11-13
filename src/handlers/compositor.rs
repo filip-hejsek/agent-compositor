@@ -43,6 +43,12 @@ impl CompositorHandler for Tessera {
         };
 
         xdg_shell::handle_commit(&mut self.popups, &self.windows, &mut self.events, surface);
+
+        // A synchronized subsurface's state is applied, and counted, when its parent
+        // commits
+        if !is_sync_subsurface(surface) {
+            self.record_commit(surface);
+        }
     }
 }
 
