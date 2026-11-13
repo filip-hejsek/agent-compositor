@@ -11,7 +11,7 @@ screenshots this saves in the current directory.
 import sys
 import time
 
-from mcp_client import Client
+from mcp_client import Client, save_image
 
 
 def check(label, ok):
@@ -39,11 +39,13 @@ def test_gtk():
         check("start_app returns the window", window["title"] == "GTK test app")
         wid = window["id"]
 
-        r = c.call("left_click", window_id=wid, coordinate=[200, 47])
+        r = c.call("left_click", window_id=wid, coordinate=[200, 47], screenshot=True)
         check("click needs a screenshot first", r.get("isError"))
-        c.screenshot(wid, "gtk-0.png")
+        # The failed click's screenshot counts, so the next click works
+        check("failed click has a screenshot", save_image(r, "gtk-0.png"))
 
-        c.call("left_click", window_id=wid, coordinate=[200, 47])
+        r = c.call("left_click", window_id=wid, coordinate=[200, 47])
+        check("click after the failed click's screenshot", not r.get("isError"))
         c.call("type", window_id=wid, text="Hi ř€$")
         check("type", 'APP entry "Hi ř€$"' in app_lines())
         c.call("key", window_id=wid, text="ctrl+a")
@@ -60,8 +62,8 @@ def test_gtk():
         )
         check("scroll", "APP scroll 150" in app_lines())
 
-        c.call("left_click", window_id=wid, coordinate=[20, 13])
-        c.screenshot(wid, "gtk-menu.png")
+        r = c.call("left_click", window_id=wid, coordinate=[20, 13], screenshot=True)
+        check("click with a screenshot", save_image(r, "gtk-menu.png"))
         # GTK ignores clicks on menu items within about 0.5 s of the menu opening
         time.sleep(0.3)
         c.call("left_click", window_id=wid, coordinate=[48, 67])
@@ -74,10 +76,11 @@ def test_gtk():
 
 def test_chromium():
     with Client(log="chromium.log") as c:
-        window = c.start_app("./chromium.sh")
+        r = c.call("start_app", program="./chromium.sh", screenshot=True)
+        window = r["structuredContent"]["window"]
         check("start_app returns the window", window["title"] == "ready")
+        check("start_app with a screenshot", save_image(r, "chromium-0.png"))
         wid = window["id"]
-        c.screenshot(wid, "chromium-0.png")
 
         # A second instance hands the window over to the first and exits
         r = c.call("start_app", program="./chromium.sh")["structuredContent"]
@@ -85,7 +88,11 @@ def test_chromium():
             "start_app after a handover",
             r["exit"] == {"code": 0} and r["window"]["pid"] == window["pid"],
         )
-        c.call("key", window_id=r["window"]["id"], text="ctrl+w")
+        r = c.call("key", window_id=r["window"]["id"], text="ctrl+w", screenshot=True)
+        check(
+            "no screenshot of a closed window",
+            not r.get("isError") and "No screenshot" in r["content"][-1]["text"],
+        )
 
         def title():
             return next(w["title"] for w in c.windows() if w["id"] == wid)

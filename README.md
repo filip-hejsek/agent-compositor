@@ -60,7 +60,9 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `type` | Types `text`. |
 | `key` | Presses a key or combination (`text`, such as `Return` or `ctrl+s`), `repeat` times. |
 
-Every input tool takes a `window_id`. Coordinates are `[x, y]` in the pixels of the
+Every input tool takes a `window_id`. `start_app` and the input tools also take
+`screenshot`: if true, the result includes a screenshot of the window, taken once the
+action has settled, saving a separate `screenshot` call. Coordinates are `[x, y]` in the pixels of the
 window's latest screenshot, so a window needs a screenshot before its first click, and
 a new one if it was resized since.
 

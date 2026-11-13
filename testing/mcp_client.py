@@ -118,8 +118,15 @@ class Client:
     def screenshot(self, window_id, path):
         """Takes a screenshot and saves the image to `path`."""
         result = self.call("screenshot", window_id=window_id)
-        for content in result.get("content", []):
-            if content["type"] == "image":
-                with open(path, "wb") as f:
-                    f.write(base64.b64decode(content["data"]))
+        save_image(result, path)
         return result
+
+
+def save_image(result, path):
+    """Saves the image in a tool result to `path`. Returns whether it had one."""
+    for content in result.get("content", []):
+        if content["type"] == "image":
+            with open(path, "wb") as f:
+                f.write(base64.b64decode(content["data"]))
+            return True
+    return False

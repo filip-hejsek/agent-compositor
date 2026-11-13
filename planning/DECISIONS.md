@@ -115,6 +115,17 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   input; Chromium: 600 ms), so blinking ends the wait rather than extending it to
   `SETTLE_MAX`. Polling is fine at this granularity; a notification per window
   wasn't needed.
+- `start_app` and the input tools take an optional `screenshot` (default false)
+  that adds a screenshot of the window to the result, after settling, to save a
+  round trip. It is a real screenshot: it records the frame for later coordinates.
+  Failed actions get one too, since a fresh screenshot is what fixes stale or
+  out-of-bounds coordinates. If the screenshot can't be taken, a successful result
+  says why in a text block (the action may have closed the window); a failed one
+  just keeps its error. Opt-in rather than default, because each image costs about
+  1,000–1,800 tokens and the agent often doesn't need one (typing, several key
+  presses in a row). `start_app` then returns structured content plus an image, so
+  its output schema is set explicitly (`schema_for_output`) rather than through
+  `Json`.
 - `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
   and have time to start drag and drop. Other actions send all their events at once.
 

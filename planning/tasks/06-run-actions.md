@@ -79,7 +79,10 @@ an earlier computer action in this turn failed.`).
   menu opening, which settling alone doesn't cover: a batch that opens a menu and
   clicks an item needs a `wait` in between, or keyboard navigation.
 - **No `screenshot`, `zoom` or `cursor_position` inside a batch**: only the final
-  screenshot comes back anyway.
+  screenshot comes back anyway. Reject the input tools' own `screenshot` parameter
+  in batch steps too (`screenshot_after` covers it). The standalone tools' `screenshot`
+  parameter stays for single actions; reuse `Server::with_screenshot` for the final
+  screenshot.
 - **Final screenshot**: of the last window acted on (`wait` doesn't count). It is a
   real screenshot: it records the frame, so the agent can click from it. If that
   window is gone, skip the image and say so.

@@ -51,7 +51,8 @@ There is no global screen: every window has its own coordinate space. Always pas
 window_id, and only use coordinates from that window's latest screenshot. Take a \
 screenshot after acting to check the result: input tools return once the window \
 has redrawn and settled (after at most about a second), so the screenshot shows \
-the effect. The window you act on gets keyboard \
+the effect. Pass screenshot: true to start_app or an input tool to get the \
+screenshot in the same call. The window you act on gets keyboard \
 focus, and keys go to whatever has focus inside it. Keyboard shortcuts are often \
 more reliable than the mouse, for example for dropdowns and scrolling.";
 
@@ -158,6 +159,9 @@ struct StartAppParams {
     /// Arguments for the program.
     #[serde(default)]
     args: Vec<String>,
+    /// Also return a screenshot of the window that start_app returns.
+    #[serde(default)]
+    screenshot: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -226,6 +230,9 @@ struct ClickParams {
     /// Modifier keys to hold: shift, ctrl, alt, super, or a '+'-joined combination
     /// such as 'ctrl+shift'.
     text: Option<String>,
+    /// Also return a screenshot of the window, taken after the action has settled.
+    #[serde(default)]
+    screenshot: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -241,6 +248,9 @@ struct DragParams {
     /// Modifier keys to hold: shift, ctrl, alt, super, or a '+'-joined combination
     /// such as 'ctrl+shift'.
     text: Option<String>,
+    /// Also return a screenshot of the window, taken after the action has settled.
+    #[serde(default)]
+    screenshot: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -249,6 +259,9 @@ struct MouseMoveParams {
     window_id: u64,
     /// [x, y] in the pixel space of this window's latest screenshot.
     coordinate: Coordinate,
+    /// Also return a screenshot of the window, taken after the action has settled.
+    #[serde(default)]
+    screenshot: bool,
 }
 
 #[derive(Deserialize, JsonSchema, Clone, Copy)]
@@ -274,6 +287,9 @@ struct ScrollParams {
     /// Modifier keys to hold: shift, ctrl, alt, super, or a '+'-joined combination
     /// such as 'ctrl+shift'.
     text: Option<String>,
+    /// Also return a screenshot of the window, taken after the action has settled.
+    #[serde(default)]
+    screenshot: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -282,6 +298,9 @@ struct TypeParams {
     window_id: u64,
     /// The text to type. Newlines are typed as Return and tabs as Tab.
     text: String,
+    /// Also return a screenshot of the window, taken after the action has settled.
+    #[serde(default)]
+    screenshot: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -294,6 +313,9 @@ struct KeyParams {
     /// How many times to press it (default 1).
     #[schemars(range(min = 1, max = 100))]
     repeat: Option<u32>,
+    /// Also return a screenshot of the window, taken after the action has settled.
+    #[serde(default)]
+    screenshot: bool,
 }
 
 #[tool_router]
@@ -323,16 +345,62 @@ impl Server {
 
     /// Runs input for a window on the compositor thread, then waits for the window to
     /// settle. Input errors are tool errors.
+    /// If `screenshot` is set, adds a screenshot of the window to the result.
     async fn input(
         &self,
         id: WindowId,
+        screenshot: bool,
         f: impl FnOnce(&mut Tessera) -> Result<(), InputError> + Send + 'static,
     ) -> Result<CallToolResult, McpError> {
         let (result, commits) = self.run(move |state| (f(state), state.commits(id))).await?;
         if result.is_ok() {
             self.settle(id, commits).await?;
         }
-        Ok(input_result(result))
+        self.with_screenshot(input_result(result), id, screenshot)
+            .await
+    }
+
+    /// Adds a screenshot of a window to a tool result, if `screenshot` is set.
+    ///
+    /// Failed actions get one too, since a fresh screenshot is what fixes stale or
+    /// out-of-bounds coordinates. If the screenshot fails, a successful result says
+    /// why (the action may have closed the window); a failed one already has its error.
+    async fn with_screenshot(
+        &self,
+        mut result: CallToolResult,
+        id: WindowId,
+        screenshot: bool,
+    ) -> Result<CallToolResult, McpError> {
+        if screenshot {
+            match self.take_screenshot(id).await? {
+                Ok(image) => result.content.push(image),
+                Err(message) if result.is_error != Some(true) => result
+                    .content
+                    .push(ContentBlock::text(format!("No screenshot: {message}"))),
+                Err(_) => {}
+            }
+        }
+        Ok(result)
+    }
+
+    /// Takes a screenshot of a window as PNG image content, or says why it can't.
+    async fn take_screenshot(
+        &self,
+        id: WindowId,
+    ) -> Result<Result<ContentBlock, String>, McpError> {
+        let screenshot = match self.run(move |state| state.screenshot(id)).await? {
+            Ok(screenshot) => screenshot,
+            Err(err) => return Ok(Err(format!("window {id}: {err}"))),
+        };
+        // Encoding is slow for big windows, so keep it off the server's thread
+        let png = tokio::task::spawn_blocking(move || {
+            let mut png = Vec::new();
+            screenshot.write_png(Cursor::new(&mut png)).map(|()| png)
+        })
+        .await
+        .map_err(|err| McpError::internal_error(err.to_string(), None))?
+        .map_err(|err| McpError::internal_error(err.to_string(), None))?;
+        Ok(Ok(ContentBlock::image(BASE64.encode(png), "image/png")))
     }
 
     /// Waits until a window has reacted to input and gone quiet, or it is clear it
@@ -393,7 +461,8 @@ impl Server {
         count: u32,
     ) -> Result<CallToolResult, McpError> {
         let id = WindowId(params.window_id);
-        self.input(id, move |state| {
+        let screenshot = params.screenshot;
+        self.input(id, screenshot, move |state| {
             let modifiers = state.parse_keys(params.text.as_deref().unwrap_or_default())?;
             point_at(state, id, params.coordinate)?;
             press_keys(state, &modifiers);
@@ -409,18 +478,27 @@ impl Server {
 
     /// Starts a graphical program inside the compositor and waits up to 5 s for a new
     /// window to open and finish drawing, or for the program to exit.
-    #[tool]
+    // The result is structured content plus an optional image, so the output schema
+    // is given explicitly rather than derived from a `Json` return type
+    #[tool(output_schema = rmcp::handler::server::common::schema_for_output::<StartAppResult>())]
     async fn start_app(
         &self,
         Parameters(params): Parameters<StartAppParams>,
-    ) -> Result<Json<StartAppResult>, String> {
-        self.start_and_wait(params)
-            .await
-            .map(Json)
-            .map_err(|err| match err {
-                StartError::Tool(message) => message,
-                StartError::Mcp(err) => err.message.into_owned(),
-            })
+    ) -> Result<CallToolResult, McpError> {
+        let screenshot = params.screenshot;
+        let started = match self.start_and_wait(params).await {
+            Ok(started) => started,
+            Err(StartError::Tool(message)) => return Ok(tool_error(message)),
+            Err(StartError::Mcp(err)) => return Err(err),
+        };
+        let window = started.window.as_ref().map(|window| WindowId(window.id));
+        let value = serde_json::to_value(started)
+            .map_err(|err| McpError::internal_error(err.to_string(), None))?;
+        let result = CallToolResult::structured(value);
+        match window {
+            Some(id) => self.with_screenshot(result, id, screenshot).await,
+            None => Ok(result),
+        }
     }
 
     async fn start_and_wait(&self, params: StartAppParams) -> Result<StartAppResult, StartError> {
@@ -505,26 +583,12 @@ impl Server {
         &self,
         Parameters(params): Parameters<ScreenshotParams>,
     ) -> Result<CallToolResult, McpError> {
-        let id = WindowId(params.window_id);
-        let screenshot = match self.run(move |state| state.screenshot(id)).await? {
-            Ok(screenshot) => screenshot,
-            Err(err) => {
-                let message = format!("window {id}: {err}");
-                return Ok(CallToolResult::error(vec![ContentBlock::text(message)]));
-            }
-        };
-        // Encoding is slow for big windows, so keep it off the server's thread
-        let png = tokio::task::spawn_blocking(move || {
-            let mut png = Vec::new();
-            screenshot.write_png(Cursor::new(&mut png)).map(|()| png)
-        })
-        .await
-        .map_err(|err| McpError::internal_error(err.to_string(), None))?
-        .map_err(|err| McpError::internal_error(err.to_string(), None))?;
-        Ok(CallToolResult::success(vec![ContentBlock::image(
-            BASE64.encode(png),
-            "image/png",
-        )]))
+        Ok(
+            match self.take_screenshot(WindowId(params.window_id)).await? {
+                Ok(image) => CallToolResult::success(vec![image]),
+                Err(message) => tool_error(message),
+            },
+        )
     }
 
     /// Clicks the left mouse button in a window at [x, y] (pixel space of that window's
@@ -585,6 +649,7 @@ impl Server {
         let id = WindowId(params.window_id);
         let start = to_point(params.start_coordinate);
         let end = to_point(params.coordinate);
+        let screenshot = params.screenshot;
         let pressed = self
             .run(move |state| {
                 let modifiers = state.parse_keys(params.text.as_deref().unwrap_or_default())?;
@@ -597,7 +662,11 @@ impl Server {
             .await?;
         let modifiers = match pressed {
             Ok(modifiers) => modifiers,
-            Err(err) => return Ok(input_result(Err(err))),
+            Err(err) => {
+                return self
+                    .with_screenshot(input_result(Err(err)), id, screenshot)
+                    .await;
+            }
         };
 
         // Move in steps, with time in between, so the app sees a drag (and has time to
@@ -628,7 +697,8 @@ impl Server {
         if result.is_ok() {
             self.settle(id, commits).await?;
         }
-        Ok(input_result(result))
+        self.with_screenshot(input_result(result), id, screenshot)
+            .await
     }
 
     /// Moves the pointer in a window to [x, y] (pixel space of that window's latest
@@ -639,7 +709,7 @@ impl Server {
         Parameters(params): Parameters<MouseMoveParams>,
     ) -> Result<CallToolResult, McpError> {
         let id = WindowId(params.window_id);
-        self.input(id, move |state| {
+        self.input(id, params.screenshot, move |state| {
             point_at(state, id, Some(params.coordinate))
         })
         .await
@@ -664,7 +734,8 @@ impl Server {
             ScrollDirection::Right => (Axis::Horizontal, 1),
         };
         let steps = sign * params.scroll_amount as i32;
-        self.input(id, move |state| {
+        let screenshot = params.screenshot;
+        self.input(id, screenshot, move |state| {
             let modifiers = state.parse_keys(params.text.as_deref().unwrap_or_default())?;
             point_at(state, id, params.coordinate)?;
             press_keys(state, &modifiers);
@@ -682,7 +753,8 @@ impl Server {
         Parameters(params): Parameters<TypeParams>,
     ) -> Result<CallToolResult, McpError> {
         let id = WindowId(params.window_id);
-        self.input(id, move |state| {
+        let screenshot = params.screenshot;
+        self.input(id, screenshot, move |state| {
             state.focus_window(id)?;
             state.type_text(&params.text)
         })
@@ -701,7 +773,8 @@ impl Server {
         if !(1..=100).contains(&repeat) {
             return Ok(tool_error("repeat must be from 1 to 100"));
         }
-        self.input(id, move |state| {
+        let screenshot = params.screenshot;
+        self.input(id, screenshot, move |state| {
             let keys = state.parse_keys(&params.text)?;
             if keys.is_empty() {
                 return Err(InputError::UnknownKey(params.text));

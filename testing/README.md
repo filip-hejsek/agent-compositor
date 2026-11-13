@@ -5,7 +5,7 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
 (`tests/`); anything involving real apps is tested with these.
 
 - `mcp_client.py`: a minimal MCP client over stdio (`Client.call`, `start_app`,
-  `windows`, `wait_for_window`, `screenshot`). Apps started with `start_app` run in this
+  `windows`, `wait_for_window`, `screenshot`, and `save_image` for images in any result). Apps started with `start_app` run in this
   directory.
 - `smoke_test.py`: checks `start_app` and the input tools against both test apps. Run it after any
   change to input or rendering.
