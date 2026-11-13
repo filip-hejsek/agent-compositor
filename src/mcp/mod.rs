@@ -55,7 +55,8 @@ the effect. Pass screenshot: true to start_app or an input tool to get the \
 screenshot in the same call. The window you act on gets keyboard \
 focus, and keys go to whatever has focus inside it. Keyboard shortcuts are often \
 more reliable than the mouse, for example for dropdowns and scrolling. Use zoom \
-to read small text.";
+to read small text. To see what many windows show at once, for example after an \
+app opened several, use preview_windows.";
 
 /// Steps of the pointer between the ends of a drag, and the time between them.
 const DRAG_STEPS: u32 = 10;
@@ -77,6 +78,10 @@ const START_POLL: Duration = Duration::from_millis(20);
 /// How long `start_app` waits for a new window to settle, at most. Longer than
 /// `SETTLE_MAX`, because apps often draw a few times while they start.
 const START_SETTLE_MAX: Duration = Duration::from_secs(2);
+
+/// The most windows `preview_windows` shows images of in one call, to keep the
+/// number of images in the conversation down.
+const MAX_PREVIEWS: usize = 16;
 
 /// The longest `hold_key` and `wait`, in seconds, as in the computer use tool.
 const MAX_DURATION: f64 = 300.0;
@@ -255,6 +260,12 @@ struct ZoomParams {
     /// [x0, y0, x1, y1]: the top-left corner and the bottom-right corner (exclusive)
     /// in the pixel space of this window's latest screenshot.
     region: [u32; 4],
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PreviewParams {
+    /// The windows to show, from list_windows. All open windows if omitted.
+    window_ids: Option<Vec<u64>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -659,6 +670,60 @@ impl Server {
         ]))
     }
 
+    /// Returns a small image of each window (at most 320×180, at most 16 windows), each
+    /// after a line with its ID, title, app ID and size. Text in them is often too
+    /// small to read. Use it to get an overview of many windows, such as after an app
+    /// opened several or when you lost track of them; use screenshot to look at one
+    /// window or to act in it. Coordinates for other tools stay in the pixel space of
+    /// each window's latest screenshot.
+    #[tool(annotations(read_only_hint = true))]
+    async fn preview_windows(
+        &self,
+        Parameters(params): Parameters<PreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let ids: Vec<WindowId> = match params.window_ids {
+            Some(ids) => ids.into_iter().map(WindowId).collect(),
+            None => {
+                self.run(|state| state.windows.iter().map(crate::state::window_id).collect())
+                    .await?
+            }
+        };
+        if ids.is_empty() {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                "No windows are open",
+            )]));
+        }
+        let mut content = Vec::new();
+        let (shown, rest) = ids.split_at(ids.len().min(MAX_PREVIEWS));
+        for &id in shown {
+            let (info, preview) = self
+                .run(move |state| (state.window_info(id), state.preview(id)))
+                .await?;
+            let Some(info) = info else {
+                content.push(ContentBlock::text(format!("Window {id}: no such window")));
+                continue;
+            };
+            let mut line = describe_window(&info);
+            match preview {
+                Ok(preview) => {
+                    line += &format!(", {}×{}", preview.full_width, preview.full_height);
+                    content.push(ContentBlock::text(line));
+                    content.push(png_content(preview.image).await?);
+                }
+                Err(err) => content.push(ContentBlock::text(format!("{line}: {err}"))),
+            }
+        }
+        if !rest.is_empty() {
+            let rest: Vec<String> = rest.iter().map(|id| id.to_string()).collect();
+            content.push(ContentBlock::text(format!(
+                "Not shown, since at most {MAX_PREVIEWS} are: windows {}. Pass window_ids \
+                 to see them.",
+                rest.join(", ")
+            )));
+        }
+        Ok(CallToolResult::success(content))
+    }
+
     /// Clicks the left mouse button in a window at [x, y] (pixel space of that window's
     /// latest screenshot), or at the window's current pointer position if coordinate is
     /// omitted.
@@ -1020,6 +1085,18 @@ fn window_entry(info: crate::WindowInfo) -> WindowEntry {
         app_id: info.app_id,
         pid: info.pid,
     }
+}
+
+/// `Window 3: "Title" (app ID org.example.App)`, leaving out what is unknown.
+fn describe_window(info: &crate::WindowInfo) -> String {
+    let mut line = format!("Window {}", info.id);
+    if let Some(title) = &info.title {
+        line += &format!(": {title:?}");
+    }
+    if let Some(app_id) = &info.app_id {
+        line += &format!(" (app ID {app_id})");
+    }
+    line
 }
 
 /// Starts a program, and sends its exit status to `exited` when it exits.

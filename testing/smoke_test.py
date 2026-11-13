@@ -2,12 +2,13 @@
 
 Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
 
-    python3 testing/smoke_test.py [gtk|chromium]...
+    python3 testing/smoke_test.py [start_app|gtk|chromium|preview]...
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
 """
 
+import base64
 import sys
 import time
 
@@ -225,7 +226,40 @@ def test_start_app():
         check("wait without a duration is an error", r.get("isError"))
 
 
-TESTS = {"start_app": test_start_app, "gtk": test_gtk, "chromium": test_chromium}
+def test_preview():
+    with Client(log="preview.log") as c:
+        r = c.call("preview_windows")
+        check("preview with no windows", r["content"][0]["text"] == "No windows are open")
+        gtk = c.start_app("./gtk-test-app")["id"]
+        chromium = c.start_app("./chromium.sh")["id"]
+        r = c.call("preview_windows")
+        content = r["content"]
+        check(
+            "preview of every window",
+            [b["type"] for b in content] == ["text", "image"] * 2
+            and content[0]["text"].startswith(f'Window {gtk}: "GTK test app"')
+            and content[2]["text"].startswith(f"Window {chromium}: "),
+        )
+        for i, name in enumerate(["gtk", "chromium"]):
+            with open(f"preview-{name}.png", "wb") as f:
+                f.write(base64.b64decode(content[2 * i + 1]["data"]))
+        r = c.call("preview_windows", window_ids=[chromium, 999])
+        check(
+            "preview of chosen windows",
+            [b["type"] for b in r["content"]] == ["text", "image", "text"]
+            and r["content"][2]["text"] == "Window 999: no such window",
+        )
+        # A preview doesn't count as a screenshot for coordinates
+        r = c.call("left_click", window_id=gtk, coordinate=[10, 10])
+        check("no clicks after only a preview", r.get("isError"))
+
+
+TESTS = {
+    "start_app": test_start_app,
+    "gtk": test_gtk,
+    "chromium": test_chromium,
+    "preview": test_preview,
+}
 
 for name in sys.argv[1:] or TESTS:
     print(name)

@@ -16,12 +16,15 @@ mod input;
 pub mod mcp;
 
 mod output;
+mod preview;
 mod render;
+mod resample;
 mod screenshot;
 mod state;
 mod zoom;
 
 pub use input::{InputError, MouseButton};
+pub use preview::{PREVIEW_SIZE, Preview};
 pub use screenshot::{Screenshot, ScreenshotError};
 pub use state::{ClientState, Commits, Event, Tessera, WindowId, WindowInfo};
 pub use zoom::{MAX_ZOOM, Zoom, ZoomError};

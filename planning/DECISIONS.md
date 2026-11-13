@@ -17,7 +17,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`,
-  `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `refresh()`, and the input methods
+  `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `refresh()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `key()`, ...). Drivers (the
   MCP server, `examples/stdin.rs`) are built only on that API.
 
@@ -157,12 +157,28 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (1280×720) with its aspect ratio kept, by at most 8× (`MAX_ZOOM`), since tiny
   regions only become big blurs. The result is a text line (`Region [x0, y0, x1, y1]
   at 4.27×`) and the PNG.
-- Zoom scales with a hand-written separable Catmull-Rom filter on premultiplied
-  pixels (`src/zoom.rs`), widened when shrinking, rather than the `image` or
-  `fast_image_resize` crates: about 80 lines and no dependency. Compared on GTK
-  list text at 6×, nearest neighbour showed blocky, uneven glyphs; Catmull-Rom
-  reads cleanly. The factor isn't rounded to an integer, so the image fills the
+- Images are scaled with a hand-written separable cubic filter on premultiplied
+  pixels (`src/resample.rs`), rather than the `image` or `fast_image_resize`
+  crates: about 100 lines and no dependency. Each axis uses Catmull-Rom when
+  enlarged and Hermite (B = 0, C = 0, widened by the factor) when shrunk.
+  Compared on GTK list text at 6×, nearest neighbour showed blocky, uneven glyphs;
+  Catmull-Rom reads cleanly. When shrinking, Catmull-Rom's negative lobes undershoot
+  next to bright lines (a unit test checks Hermite doesn't); on the test apps'
+  previews the two look nearly the same (RMSE 0.5%), Catmull-Rom a bit crisper with
+  faint halos. Zoom factors aren't rounded to an integer, so the image fills the
   output.
+- `preview_windows` is for an overview of many windows (after an app opened
+  several, or when the agent lost track), not for reading them, so it should be
+  called rarely. It returns, per window, a text line (`Window 3: "Title" (app ID
+  …), 1280×720`, the full screenshot size) and then the image, rather than one
+  combined image: the cost in image tokens is the same (they scale with area), the
+  text ties each image to its window without labels drawn into pixels, and a grid
+  could exceed image size limits and get shrunk unpredictably. Each image fits into
+  320×180 (a quarter of the output per side, about 75 tokens), never enlarged; text
+  is often unreadable at that size, which is acceptable. At most 16 windows
+  (`MAX_PREVIEWS`) get images per call, since every image counts against the host's
+  limits on images per conversation; the rest are listed by ID. `window_ids` picks
+  windows, by default all. Like `zoom`, a preview doesn't record a screenshot frame.
 - `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
   and have time to start drag and drop. Other actions send all their events at once.
 

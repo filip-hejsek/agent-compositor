@@ -32,7 +32,7 @@ A larger output or scale 2 would break that.
 2. **Downscaling**: `Tessera` keeps rendering at full resolution; the MCP layer (or
    a library helper) downscales images whose long edge exceeds `max_screenshot`
    (default: 1568, safe for all models) or whose token count exceeds the budget.
-   Use the same resampling as `zoom` (`resample` in `src/zoom.rs`).
+   Use the same resampling as `zoom` (`resample` in `src/resample.rs`).
 3. **Coordinate mapping**: the stale-screenshot frame (`ScreenshotFrame` in
    `src/input.rs`) stores the output scale today; generalize it to the factor from
    image pixels to logical pixels (output scale × downscale factor), and use it in
