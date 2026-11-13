@@ -6,6 +6,11 @@
 //! Buttons, scrolling and keys then go to whatever has focus, like real input devices.
 //!
 //! Pointer positions are given in the pixel space of the window's last screenshot.
+//!
+//! While a mouse button is pressed, the pointer stays in its window: Smithay's implicit
+//! grab keeps sending motion to the surface where the button went down, in the
+//! coordinate space of that window. While keys are held with [`Tessera::hold_keys`],
+//! the keyboard focus stays in its window, so the releases go where the presses went.
 
 use std::{error::Error, fmt};
 
@@ -36,6 +41,14 @@ pub enum MouseButton {
 }
 
 impl MouseButton {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Middle => "middle",
+        }
+    }
+
     /// The Linux input event code (`BTN_LEFT` and so on).
     fn code(self) -> u32 {
         match self {
@@ -65,6 +78,14 @@ pub enum InputError {
     KeyNotOnKeyboard(String),
     /// Text contains a control character that can't be typed.
     ControlCharacter(char),
+    /// The pointer can't leave this window while a mouse button is pressed in it.
+    ButtonHeld(WindowId),
+    /// The keyboard focus can't leave this window while keys are held in it.
+    KeysHeld(WindowId),
+    /// The button is pressed already.
+    ButtonPressed(MouseButton),
+    /// The button isn't pressed, so it can't be released.
+    ButtonNotPressed(MouseButton),
 }
 
 impl fmt::Display for InputError {
@@ -87,11 +108,25 @@ impl fmt::Display for InputError {
             ),
             Self::NoPointer => write!(
                 f,
-                "the pointer has not been in this window yet; give a coordinate"
+                "the pointer has not been in this window yet; move it there first"
             ),
             Self::UnknownKey(name) => write!(f, "unknown key {name:?}"),
             Self::KeyNotOnKeyboard(name) => write!(f, "key {name:?} is not on the keyboard"),
             Self::ControlCharacter(c) => write!(f, "cannot type control character {c:?}"),
+            Self::ButtonHeld(id) => write!(
+                f,
+                "a mouse button is pressed in window {id}; release it there first"
+            ),
+            Self::KeysHeld(id) => write!(
+                f,
+                "keys are held in window {id}; wait until they are released"
+            ),
+            Self::ButtonPressed(button) => {
+                write!(f, "the {} button is pressed already", button.name())
+            }
+            Self::ButtonNotPressed(button) => {
+                write!(f, "the {} button isn't pressed", button.name())
+            }
         }
     }
 }
@@ -114,6 +149,68 @@ struct ScreenshotFrame {
     image_size: Size<i32, Physical>,
     geometry_size: Size<i32, Logical>,
     scale: f64,
+}
+
+/// The state of the seat's pointer and keyboard that limits where input can go.
+#[derive(Debug, Default)]
+pub(crate) struct SeatInput {
+    /// The window the pointer is in.
+    pointer_window: Option<WindowId>,
+    /// Mouse buttons that are pressed, in the pointer's window.
+    pressed: Vec<MouseButton>,
+    /// The window keys are held in by [`Tessera::hold_keys`], and how many holds there
+    /// are.
+    key_holds: Option<(WindowId, u32)>,
+}
+
+impl SeatInput {
+    /// Whether the pointer can move to a window.
+    fn check_pointer(&self, id: WindowId) -> Result<(), InputError> {
+        match self.pointer_window {
+            Some(window) if window != id && !self.pressed.is_empty() => {
+                Err(InputError::ButtonHeld(window))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the keyboard focus can move to a window.
+    fn check_focus(&self, id: WindowId) -> Result<(), InputError> {
+        match self.key_holds {
+            Some((window, _)) if window != id => Err(InputError::KeysHeld(window)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Records a button press or release, or says why it can't happen.
+    fn button(&mut self, button: MouseButton, state: ButtonState) -> Result<(), InputError> {
+        let index = self.pressed.iter().position(|&b| b == button);
+        match (state, index) {
+            (ButtonState::Pressed, None) => self.pressed.push(button),
+            (ButtonState::Pressed, Some(_)) => return Err(InputError::ButtonPressed(button)),
+            (ButtonState::Released, Some(index)) => {
+                self.pressed.remove(index);
+            }
+            (ButtonState::Released, None) => return Err(InputError::ButtonNotPressed(button)),
+        }
+        Ok(())
+    }
+
+    fn add_key_hold(&mut self, id: WindowId) {
+        match &mut self.key_holds {
+            Some((_, count)) => *count += 1,
+            None => self.key_holds = Some((id, 1)),
+        }
+    }
+
+    fn remove_key_hold(&mut self) {
+        if let Some((_, count)) = &mut self.key_holds {
+            *count -= 1;
+            if *count == 0 {
+                self.key_holds = None;
+            }
+        }
+    }
 }
 
 /// A step of typing text.
@@ -139,9 +236,16 @@ impl Tessera {
         self.window_input.entry(id).or_default().screenshot = Some(frame);
     }
 
-    /// Forgets the input state of a destroyed window.
+    /// Forgets the input state of a destroyed window, and releases the mouse buttons
+    /// pressed in it, so the pointer can move on.
     pub(crate) fn forget_window_input(&mut self, id: WindowId) {
         self.window_input.remove(&id);
+        if self.seat_input.pointer_window == Some(id) {
+            for button in std::mem::take(&mut self.seat_input.pressed) {
+                self.send_button(button, ButtonState::Released);
+            }
+            self.seat_input.pointer_window = None;
+        }
     }
 
     fn existing_window(&self, id: WindowId) -> Result<Window, InputError> {
@@ -149,8 +253,11 @@ impl Tessera {
     }
 
     /// Gives a window keyboard focus. Keys go to whatever has focus inside it.
+    ///
+    /// Fails while keys are held in another window.
     pub fn focus_window(&mut self, id: WindowId) -> Result<(), InputError> {
         let window = self.existing_window(id)?;
+        self.seat_input.check_focus(id)?;
         let surface = window.toplevel().unwrap().wl_surface().clone();
         let keyboard = self.seat.get_keyboard().unwrap();
         if keyboard.current_focus().as_ref() != Some(&surface) {
@@ -161,12 +268,15 @@ impl Tessera {
 
     /// Moves the pointer to a position in a window, in the pixel space of the window's
     /// last screenshot.
+    ///
+    /// Fails while a mouse button is pressed in another window.
     pub fn pointer_move(
         &mut self,
         id: WindowId,
         position: Point<f64, Physical>,
     ) -> Result<(), InputError> {
         let window = self.existing_window(id)?;
+        self.seat_input.check_pointer(id)?;
         let frame = self
             .window_input
             .get(&id)
@@ -189,8 +299,11 @@ impl Tessera {
 
     /// Moves the pointer back to where it last was in a window, for example after it
     /// was used in another window.
+    ///
+    /// Fails while a mouse button is pressed in another window.
     pub fn pointer_reenter(&mut self, id: WindowId) -> Result<(), InputError> {
         let window = self.existing_window(id)?;
+        self.seat_input.check_pointer(id)?;
         let position = self
             .window_input
             .get(&id)
@@ -218,10 +331,35 @@ impl Tessera {
         pointer.motion(self, focus, &event);
         pointer.frame(self);
         self.window_input.entry(id).or_default().pointer = Some(position);
+        self.seat_input.pointer_window = Some(id);
+    }
+
+    /// The pointer's last position in a window, in the pixel space of the window's
+    /// screenshots at the current scale.
+    pub fn pointer_position(&self, id: WindowId) -> Result<Point<f64, Physical>, InputError> {
+        self.existing_window(id)?;
+        let position = self
+            .window_input
+            .get(&id)
+            .and_then(|input| input.pointer)
+            .ok_or(InputError::NoPointer)?;
+        Ok(position.to_physical(self.output.current_scale().fractional_scale()))
     }
 
     /// Presses or releases a mouse button, wherever the pointer is.
-    pub fn pointer_button(&mut self, button: MouseButton, state: ButtonState) {
+    ///
+    /// Fails if the button is pressed already, or released but not pressed.
+    pub fn pointer_button(
+        &mut self,
+        button: MouseButton,
+        state: ButtonState,
+    ) -> Result<(), InputError> {
+        self.seat_input.button(button, state)?;
+        self.send_button(button, state);
+        Ok(())
+    }
+
+    fn send_button(&mut self, button: MouseButton, state: ButtonState) {
         let pointer = self.seat.get_pointer().unwrap();
         let event = ButtonEvent {
             serial: SERIAL_COUNTER.next_serial(),
@@ -283,6 +421,28 @@ impl Tessera {
             InputTime::now(),
             |_, _, _| FilterResult::<()>::Forward,
         );
+    }
+
+    /// Gives a window keyboard focus and presses keys in it, until
+    /// [`Tessera::release_held_keys`]. Meanwhile the keyboard focus can't move to
+    /// another window, so the releases go to the same window as the presses. Holds in
+    /// the same window can overlap.
+    pub fn hold_keys(&mut self, id: WindowId, keys: &[Keycode]) -> Result<(), InputError> {
+        self.focus_window(id)?;
+        for &key in keys {
+            self.key(key, KeyState::Pressed);
+        }
+        self.seat_input.add_key_hold(id);
+        Ok(())
+    }
+
+    /// Releases keys pressed with [`Tessera::hold_keys`], in reverse order, even if
+    /// their window has closed since.
+    pub fn release_held_keys(&mut self, keys: &[Keycode]) {
+        for &key in keys.iter().rev() {
+            self.key(key, KeyState::Released);
+        }
+        self.seat_input.remove_key_hold();
     }
 
     /// Types text into the window with keyboard focus.
@@ -445,6 +605,51 @@ fn keysym_from_name(name: &str) -> Result<Keysym, InputError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_button_keeps_pointer_in_window() {
+        let (a, b) = (WindowId(1), WindowId(2));
+        let mut seat = SeatInput {
+            pointer_window: Some(a),
+            ..Default::default()
+        };
+        assert_eq!(seat.check_pointer(b), Ok(()));
+        seat.button(MouseButton::Left, ButtonState::Pressed)
+            .unwrap();
+        assert_eq!(seat.check_pointer(a), Ok(()));
+        assert_eq!(seat.check_pointer(b), Err(InputError::ButtonHeld(a)));
+        assert_eq!(
+            seat.button(MouseButton::Left, ButtonState::Pressed),
+            Err(InputError::ButtonPressed(MouseButton::Left))
+        );
+        seat.button(MouseButton::Right, ButtonState::Pressed)
+            .unwrap();
+        seat.button(MouseButton::Left, ButtonState::Released)
+            .unwrap();
+        assert_eq!(seat.check_pointer(b), Err(InputError::ButtonHeld(a)));
+        seat.button(MouseButton::Right, ButtonState::Released)
+            .unwrap();
+        assert_eq!(seat.check_pointer(b), Ok(()));
+        assert_eq!(
+            seat.button(MouseButton::Left, ButtonState::Released),
+            Err(InputError::ButtonNotPressed(MouseButton::Left))
+        );
+    }
+
+    #[test]
+    fn held_keys_keep_focus_in_window() {
+        let (a, b) = (WindowId(1), WindowId(2));
+        let mut seat = SeatInput::default();
+        assert_eq!(seat.check_focus(b), Ok(()));
+        seat.add_key_hold(a);
+        seat.add_key_hold(a);
+        assert_eq!(seat.check_focus(a), Ok(()));
+        assert_eq!(seat.check_focus(b), Err(InputError::KeysHeld(a)));
+        seat.remove_key_hold();
+        assert_eq!(seat.check_focus(b), Err(InputError::KeysHeld(a)));
+        seat.remove_key_hold();
+        assert_eq!(seat.check_focus(b), Ok(()));
+    }
 
     #[test]
     fn combos() {

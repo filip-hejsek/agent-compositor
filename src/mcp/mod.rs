@@ -77,6 +77,9 @@ const START_POLL: Duration = Duration::from_millis(20);
 /// `SETTLE_MAX`, because apps often draw a few times while they start.
 const START_SETTLE_MAX: Duration = Duration::from_secs(2);
 
+/// The longest `hold_key` and `wait`, in seconds, as in the computer use tool.
+const MAX_DURATION: f64 = 300.0;
+
 /// A piece of work for the compositor thread.
 type Job = Box<dyn FnOnce(&mut Tessera) + Send>;
 
@@ -213,12 +216,43 @@ struct WindowEntry {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct ScreenshotParams {
+struct WindowParams {
     /// The window ID, from list_windows.
     window_id: u64,
 }
 
 type Coordinate = [u32; 2];
+
+#[derive(Deserialize, JsonSchema)]
+struct MouseButtonParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// Also return a screenshot of the window, taken after the action has settled.
+    #[serde(default)]
+    screenshot: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct HoldKeyParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// A key or '+'-joined combination, as for key: 'shift', 'Right', 'ctrl+a'.
+    text: String,
+    /// How long to hold it, in seconds (more than 0, at most 300).
+    #[schemars(range(min = 0, max = 300))]
+    duration: f64,
+    /// Also return a screenshot of the window, taken after the keys are released and
+    /// the window has settled.
+    #[serde(default)]
+    screenshot: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WaitParams {
+    /// How long to wait, in seconds (more than 0, at most 300).
+    #[schemars(range(min = 0, max = 300))]
+    duration: f64,
+}
 
 #[derive(Deserialize, JsonSchema)]
 struct ClickParams {
@@ -466,12 +500,17 @@ impl Server {
             let modifiers = state.parse_keys(params.text.as_deref().unwrap_or_default())?;
             point_at(state, id, params.coordinate)?;
             press_keys(state, &modifiers);
+            let mut result = Ok(());
             for _ in 0..count {
-                state.pointer_button(button, ButtonState::Pressed);
-                state.pointer_button(button, ButtonState::Released);
+                result = state
+                    .pointer_button(button, ButtonState::Pressed)
+                    .and_then(|()| state.pointer_button(button, ButtonState::Released));
+                if result.is_err() {
+                    break;
+                }
             }
             release_keys(state, &modifiers);
-            Ok(())
+            result
         })
         .await
     }
@@ -581,7 +620,7 @@ impl Server {
     #[tool(annotations(read_only_hint = true))]
     async fn screenshot(
         &self,
-        Parameters(params): Parameters<ScreenshotParams>,
+        Parameters(params): Parameters<WindowParams>,
     ) -> Result<CallToolResult, McpError> {
         Ok(
             match self.take_screenshot(WindowId(params.window_id)).await? {
@@ -656,7 +695,10 @@ impl Server {
                 state.focus_window(id)?;
                 state.pointer_move(id, start)?;
                 press_keys(state, &modifiers);
-                state.pointer_button(MouseButton::Left, ButtonState::Pressed);
+                if let Err(err) = state.pointer_button(MouseButton::Left, ButtonState::Pressed) {
+                    release_keys(state, &modifiers);
+                    return Err(err);
+                }
                 Ok(modifiers)
             })
             .await?;
@@ -689,7 +731,8 @@ impl Server {
 
         let commits = self
             .run(move |state| {
-                state.pointer_button(MouseButton::Left, ButtonState::Released);
+                // Fails only if the window closed, which released the button
+                let _ = state.pointer_button(MouseButton::Left, ButtonState::Released);
                 release_keys(state, &modifiers);
                 state.commits(id)
             })
@@ -699,6 +742,126 @@ impl Server {
         }
         self.with_screenshot(input_result(result), id, screenshot)
             .await
+    }
+
+    /// Presses the left mouse button in a window at the pointer's current position, and
+    /// keeps it pressed until left_mouse_up. Move the pointer with mouse_move first.
+    /// While the button is pressed, the pointer can't move to other windows.
+    #[tool]
+    async fn left_mouse_down(
+        &self,
+        Parameters(params): Parameters<MouseButtonParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.mouse_button(params, ButtonState::Pressed).await
+    }
+
+    /// Releases the left mouse button in a window at the pointer's current position,
+    /// after left_mouse_down and usually mouse_move.
+    #[tool]
+    async fn left_mouse_up(
+        &self,
+        Parameters(params): Parameters<MouseButtonParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.mouse_button(params, ButtonState::Released).await
+    }
+
+    async fn mouse_button(
+        &self,
+        params: MouseButtonParams,
+        button_state: ButtonState,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        self.input(id, params.screenshot, move |state| {
+            point_at(state, id, None)?;
+            state.pointer_button(MouseButton::Left, button_state)
+        })
+        .await
+    }
+
+    /// Returns the pointer's position in a window as 'X=…, Y=…', in the pixel space of
+    /// that window's latest screenshot: where it was last moved or clicked.
+    #[tool(annotations(read_only_hint = true))]
+    async fn cursor_position(
+        &self,
+        Parameters(params): Parameters<WindowParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        let position = self.run(move |state| state.pointer_position(id)).await?;
+        Ok(match position {
+            Ok(position) => CallToolResult::success(vec![ContentBlock::text(format!(
+                "X={}, Y={}",
+                position.x.round(),
+                position.y.round()
+            ))]),
+            Err(err) => tool_error(err.to_string()),
+        })
+    }
+
+    /// Holds a key or key combination down in a window for duration seconds, then
+    /// releases it and returns. Apps repeat held keys themselves. Other keyboard and
+    /// mouse actions in the same window work meanwhile (such as clicking with shift
+    /// held), but not in other windows. Some MCP clients time out long calls.
+    #[tool]
+    async fn hold_key(
+        &self,
+        Parameters(params): Parameters<HoldKeyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        let duration = match checked_duration(params.duration) {
+            Ok(duration) => duration,
+            Err(message) => return Ok(tool_error(message)),
+        };
+        let screenshot = params.screenshot;
+        let held = self
+            .run(move |state| {
+                let keys = state.parse_keys(&params.text)?;
+                if keys.is_empty() {
+                    return Err(InputError::UnknownKey(params.text));
+                }
+                state.hold_keys(id, &keys)?;
+                Ok(keys)
+            })
+            .await?;
+        let keys = match held {
+            Ok(keys) => keys,
+            Err(err) => {
+                return self
+                    .with_screenshot(input_result(Err(err)), id, screenshot)
+                    .await;
+            }
+        };
+        // In a task of its own, so the keys are released even if this call is
+        // cancelled
+        let server = self.clone();
+        let commits = tokio::spawn(async move {
+            tokio::time::sleep(duration).await;
+            server
+                .run(move |state| {
+                    state.release_held_keys(&keys);
+                    state.commits(id)
+                })
+                .await
+        })
+        .await
+        .map_err(|err| McpError::internal_error(err.to_string(), None))??;
+        self.settle(id, commits).await?;
+        self.with_screenshot(input_result(Ok(())), id, screenshot)
+            .await
+    }
+
+    /// Waits for duration seconds, for example for an app to finish loading.
+    #[tool(annotations(read_only_hint = true))]
+    async fn wait(
+        &self,
+        Parameters(params): Parameters<WaitParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match checked_duration(params.duration) {
+            Ok(duration) => {
+                tokio::time::sleep(duration).await;
+                Ok(CallToolResult::success(vec![ContentBlock::text("OK")]))
+            }
+            Err(message) => Ok(tool_error(message)),
+        }
     }
 
     /// Moves the pointer in a window to [x, y] (pixel space of that window's latest
@@ -860,6 +1023,17 @@ fn start_app(
         }
     });
     Ok(pid)
+}
+
+/// A duration in seconds for `hold_key` or `wait`, if it is in range.
+fn checked_duration(seconds: f64) -> Result<Duration, String> {
+    if seconds > 0.0 && seconds <= MAX_DURATION {
+        Ok(Duration::from_secs_f64(seconds))
+    } else {
+        Err(format!(
+            "duration must be more than 0 and at most {MAX_DURATION} seconds"
+        ))
+    }
 }
 
 fn to_point([x, y]: Coordinate) -> Point<f64, Physical> {

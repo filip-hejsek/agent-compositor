@@ -92,6 +92,8 @@ pub struct Tessera {
     pub(crate) renderer: Option<PixmanRenderer>,
     /// What each window's last screenshot covered, and where the pointer was in it.
     pub(crate) window_input: HashMap<WindowId, crate::input::WindowInput>,
+    /// Where the pointer and keyboard focus are, and what is held down.
+    pub(crate) seat_input: crate::input::SeatInput,
     /// Commits of each window, for waiting until it has redrawn.
     pub(crate) commits: HashMap<WindowId, Commits>,
 
@@ -172,6 +174,7 @@ impl Tessera {
             events: Vec::new(),
             renderer: None,
             window_input: HashMap::new(),
+            seat_input: Default::default(),
             commits: HashMap::new(),
 
             compositor_state,

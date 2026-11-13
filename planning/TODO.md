@@ -6,8 +6,6 @@ has detailed instructions in [tasks/](tasks/README.md).
 
 ## Tasks
 
-2. [More input tools](tasks/02-more-input-tools.md): `cursor_position`,
-   `left_mouse_down`/`up`, `hold_key`, `wait`
 3. [`zoom`](tasks/03-zoom.md)
 4. [Window info and management](tasks/04-window-info-and-management.md): more
    `list_windows` fields, `close_window`, `resize_window`, PID types, stopped

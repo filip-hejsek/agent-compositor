@@ -59,3 +59,5 @@ with Client(log="run.log") as c:
 - GTK 3 ignores a click on a menu item within about 0.5 s of the menu opening (as
   it would for a person), and the menu stays open. Settling after the click that
   opened the menu takes less than that.
+- In Chromium, pressing the mouse button on selected text starts dragging the text
+  rather than a new selection.

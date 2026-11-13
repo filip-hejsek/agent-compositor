@@ -39,6 +39,9 @@ def test_gtk():
         check("start_app returns the window", window["title"] == "GTK test app")
         wid = window["id"]
 
+        r = c.call("cursor_position", window_id=wid)
+        check("no cursor_position before the pointer was there", r.get("isError"))
+
         r = c.call("left_click", window_id=wid, coordinate=[200, 47], screenshot=True)
         check("click needs a screenshot first", r.get("isError"))
         # The failed click's screenshot counts, so the next click works
@@ -53,6 +56,26 @@ def test_gtk():
         check("key combination", 'APP entry ""' in app_lines())
         c.call("left_click", window_id=wid, coordinate=[200, 85])
         check("left_click", "APP button clicked 1" in app_lines())
+        r = c.call("cursor_position", window_id=wid)
+        check("cursor_position", r["content"][0]["text"] == "X=200, Y=85")
+        r = c.call("left_mouse_up", window_id=wid)
+        check("left_mouse_up without left_mouse_down is an error", r.get("isError"))
+
+        c.call("left_click", window_id=wid, coordinate=[200, 47])
+        c.call("type", window_id=wid, text="abc")
+        c.call("key", window_id=wid, text="Home")
+        app_lines()
+        start = time.monotonic()
+        r = c.call("hold_key", window_id=wid, text="Right", duration=1)
+        elapsed = time.monotonic() - start
+        presses = sum(line.startswith("APP key Right") for line in app_lines())
+        check(f"hold_key repeats the key ({presses} presses)", presses >= 10)
+        check(f"hold_key holds for its duration ({elapsed:.2f} s)", 1 < elapsed < 2)
+        r = c.call("hold_key", window_id=wid, text="Right", duration=301)
+        check("hold_key duration out of range is an error", r.get("isError"))
+        c.call("key", window_id=wid, text="ctrl+a")
+        c.call("key", window_id=wid, text="Delete")
+        app_lines()
         c.call(
             "scroll",
             window_id=wid,
@@ -88,7 +111,22 @@ def test_chromium():
             "start_app after a handover",
             r["exit"] == {"code": 0} and r["window"]["pid"] == window["pid"],
         )
-        r = c.call("key", window_id=r["window"]["id"], text="ctrl+w", screenshot=True)
+        other = r["window"]["id"]
+        r = c.call("cursor_position", window_id=other)
+        check("no cursor_position in a fresh window", r.get("isError"))
+        c.call("mouse_move", window_id=wid, coordinate=[30, 300])
+        c.call("left_mouse_down", window_id=wid)
+        r = c.call("left_click", window_id=other, coordinate=[10, 10])
+        check(
+            "no pointer actions in another window while a button is held",
+            r.get("isError") and "pressed in window" in r["content"][0]["text"],
+        )
+        r = c.call("left_mouse_down", window_id=wid)
+        check("left_mouse_down twice is an error", r.get("isError"))
+        r = c.call("left_mouse_up", window_id=wid)
+        check("left_mouse_up", not r.get("isError"))
+
+        r = c.call("key", window_id=other, text="ctrl+w", screenshot=True)
         check(
             "no screenshot of a closed window",
             not r.get("isError") and "No screenshot" in r["content"][-1]["text"],
@@ -113,6 +151,13 @@ def test_chromium():
             coordinate=[60, 100],
         )
         check("left_click_drag", "sel-text=Row 0" in title())
+        # Outside the selection, since pressing on it would drag the selected text
+        c.call("mouse_move", window_id=wid, coordinate=[12, 136])
+        c.call("left_mouse_down", window_id=wid)
+        c.call("mouse_move", window_id=wid, coordinate=[40, 154])
+        c.call("mouse_move", window_id=wid, coordinate=[60, 172])
+        c.call("left_mouse_up", window_id=wid)
+        check("left_mouse_down and up", title().endswith("sel-text=Row 4 Row 5 Row 6"))
 
         c.call("left_click", window_id=wid, coordinate=[433, 42])
         c.screenshot(wid, "chromium-select.png")
@@ -143,6 +188,12 @@ def test_start_app():
         check("app that fails", r["structuredContent"]["exit"] == {"code": 1})
         r = c.call("start_app", program="./no-such-program")
         check("missing program is an error", r.get("isError"))
+        start = time.monotonic()
+        r = c.call("wait", duration=0.5)
+        elapsed = time.monotonic() - start
+        check(f"wait ({elapsed:.2f} s)", not r.get("isError") and 0.5 <= elapsed < 0.8)
+        r = c.call("wait", duration=0)
+        check("wait without a duration is an error", r.get("isError"))
 
 
 TESTS = {"start_app": test_start_app, "gtk": test_gtk, "chromium": test_chromium}

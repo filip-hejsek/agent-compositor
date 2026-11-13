@@ -67,6 +67,20 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - Key names are X keysym names (case-insensitive as a fallback), single characters,
   and a few aliases (`ctrl`, `super`, `enter`, `esc`, ...), as in the computer use
   tool.
+- While a mouse button is pressed, the pointer can't move to another window
+  (`InputError::ButtonHeld`): Smithay's implicit grab keeps sending motion to the
+  surface where the button went down, and the pointer's location would be in the
+  other window's coordinate space. `Tessera` tracks the pressed buttons and the
+  pointer's window itself (`SeatInput`), because Smithay's `PointerHandle` has no
+  public list of pressed buttons outside a grab. Pressing a pressed button or
+  releasing a released one is an error, so mistakes such as `left_mouse_up` without
+  `left_mouse_down` are visible. When the pointer's window closes, its buttons are
+  released.
+- While keys are held (`Tessera::hold_keys`), keyboard focus can't move to another
+  window (`InputError::KeysHeld`): `wl_keyboard.enter` would tell that window the
+  keys are down, and their releases would go there. Actions on the same window
+  still work, so holding Shift while clicking is possible. The keys are released
+  even if their window closed meanwhile.
 
 ## MCP server
 
@@ -89,8 +103,16 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   wrapped doc comments are joined. Doc comments can stay wrapped in the code.
 - The input tools copy the names and parameters of Anthropic's computer use tool
   (`computer_toolset_20260801`), with a `window_id` added, because Claude is trained
-  on them. Only the basic ones exist; tools that aren't implemented are left out
-  rather than exposed and failing.
+  on them. All exist except `zoom` (task 03); tools that aren't implemented are left
+  out rather than exposed and failing. `cursor_position` returns `X=…, Y=…` in
+  screenshot pixels, rounded. `left_mouse_down` and `left_mouse_up` act at the
+  pointer's position, as in the computer use tool. `hold_key` and `wait` take
+  durations in seconds as floats, more than 0 and at most 300 (the computer use
+  tool's limit), checked in code since `schemars(range)` only documents them.
+  `hold_key` sleeps on the server and releases the keys in a spawned task, so they
+  are released even if the call is cancelled; clients repeat held keys themselves
+  (25/s after 200 ms). `hold_key` and the mouse button tools take `screenshot` like
+  the other input tools.
 - Input tools wait for the window to settle before returning, so a screenshot
   right after shows the effect, and the next action doesn't race the UI. Built in,
   without a parameter or a separate tool. The compositor counts commits per window

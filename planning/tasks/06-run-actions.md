@@ -7,8 +7,8 @@ ending with a screenshot. MCP has no batching semantics: when Claude makes sever
 tool calls in one turn, the host decides how to run them (possibly concurrently, and
 without stopping after a failure). So ordered batches have to be a tool.
 
-Depends on task 02 (all actions exist) and task 05 (events during the batch). Input
-tools already wait for the window to settle (`Server::settle`, see DECISIONS.md). It can start before 02 and add actions later.
+Depends on task 05 (events during the batch). Input tools already wait for the
+window to settle (`Server::settle`, see DECISIONS.md).
 
 ## Spec
 

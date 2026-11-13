@@ -59,8 +59,13 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `scroll` | Scrolls `scroll_amount` wheel clicks in `scroll_direction` (`up`, `down`, `left`, `right`). |
 | `type` | Types `text`. |
 | `key` | Presses a key or combination (`text`, such as `Return` or `ctrl+s`), `repeat` times. |
+| `hold_key` | Holds a key or combination (`text`) down for `duration` seconds (up to 300), then releases it. |
+| `left_mouse_down`, `left_mouse_up` | Presses or releases the left button where the pointer is; move it with `mouse_move` in between. |
+| `cursor_position` | Returns the pointer's position in the window, in screenshot pixels. |
+| `wait` | Waits `duration` seconds (up to 300). |
 
-Every input tool takes a `window_id`. `start_app` and the input tools also take
+Every input tool takes a `window_id`. While a mouse button or keys are held in one
+window, actions that would move the pointer or keyboard focus to another window fail. `start_app` and the input tools also take
 `screenshot`: if true, the result includes a screenshot of the window, taken once the
 action has settled, saving a separate `screenshot` call. Coordinates are `[x, y]` in the pixels of the
 window's latest screenshot, so a window needs a screenshot before its first click, and
