@@ -57,6 +57,22 @@ that fails at startup leaves the agent calling `list_windows` in vain.
    - Skip `WindowTitleChanged`; it is noisy (terminals, browsers loading). The
      title is in `list_windows`.
    - Concurrent calls: whichever finishes first gets the notes. Acceptable.
+4. **Match `start_app`'s window to the app.** `start_app` returns the first window
+   created after the start, so apps started at the same time (concurrent calls, or
+   an earlier app opening a window late) can get each other's windows. Find out what
+   works with the test apps and implement the best of these, falling back to the
+   next one:
+   - xdg-activation-v1: create a token per `start_app`, pass it as
+     `XDG_ACTIVATION_TOKEN` (and `DESKTOP_STARTUP_ID`), and take the window that
+     activates with it. GTK and Chromium may use it for their first window, and
+     single-instance apps may forward it to the running instance, which would cover
+     handovers. Check what each does.
+   - Process tree: a window whose client is the started process or a descendant of
+     it (`/proc/<pid>/stat` parent chain), for wrapper scripts.
+   - The current rule (first new window), for handovers without a token.
+
+   Also tell other windows that appear later apart from the app's first one in the
+   notes (step 3), e.g. with `pid=`.
 
 Formatting: one line per event, values quoted like the stdin example does
 (`{title:?}`). Exit status: `code=N`, or `signal=N` (`ExitStatusExt::signal`).
@@ -79,3 +95,6 @@ to the model.
 - Notes appear in tool results, the spawn code exists once, and the TODO items about
   app exits and spawn duplication are removed. DECISIONS.md records the
   queue-on-any-result rule.
+- `start_app` returns its own app's window when another app opens one at the same
+  time (test: start an app with a delayed window, e.g. `sh -c 'sleep 0.3; exec
+  ./gtk-test-app'`, then Chromium at once), and DECISIONS.md records the rule.

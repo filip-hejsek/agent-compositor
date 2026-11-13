@@ -134,7 +134,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   For the same reason a successful exit doesn't end the wait. The result has `pid`,
   `window` (null if none yet) and `exit` (null if still running). Measured: GTK test
   app 0.3–0.5 s, Chromium 0.7–0.8 s, a handover 0.5 s. Apps started at the same time
-  can get each other's windows; acceptable.
+  can get each other's windows; acceptable for now, task 05 step 4 is to fix it.
 
 ## stdin driver
 
