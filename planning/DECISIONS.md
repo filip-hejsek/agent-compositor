@@ -124,6 +124,17 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `/dev/null` and their stdout goes to the compositor's stderr, because the
   compositor's stdin and stdout belong to the driver (the MCP connection).
 - A thread per app waits for it to exit, so it doesn't linger as a zombie.
+- `start_app` waits for the app: it polls every 20 ms, for up to 5 s, until a new
+  window has drawn, then settles it like an input tool (with up to 2 s instead of
+  1 s, since apps draw a few times while starting) and returns it, so the agent can
+  take a screenshot at once. It returns early if the process exits unsuccessfully.
+  The window is the first one created after the start, not one of the started
+  process: wrapper scripts and single-instance apps (a second Chromium hands its
+  window over to the first process and exits with 0) would break matching by PID.
+  For the same reason a successful exit doesn't end the wait. The result has `pid`,
+  `window` (null if none yet) and `exit` (null if still running). Measured: GTK test
+  app 0.3–0.5 s, Chromium 0.7–0.8 s, a handover 0.5 s. Apps started at the same time
+  can get each other's windows; acceptable.
 
 ## stdin driver
 

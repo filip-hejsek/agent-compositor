@@ -4,10 +4,10 @@ Tools for driving the compositor through its MCP server with real apps. `cargo t
 has unit tests and a few protocol-level tests with a minimal Wayland client
 (`tests/`); anything involving real apps is tested with these.
 
-- `mcp_client.py`: a minimal MCP client over stdio (`Client.call`, `windows`,
-  `wait_for_window`, `screenshot`). Apps started with `start_app` run in this
+- `mcp_client.py`: a minimal MCP client over stdio (`Client.call`, `start_app`,
+  `windows`, `wait_for_window`, `screenshot`). Apps started with `start_app` run in this
   directory.
-- `smoke_test.py`: checks the input tools against both test apps. Run it after any
+- `smoke_test.py`: checks `start_app` and the input tools against both test apps. Run it after any
   change to input or rendering.
 - `gtk-test-app.c`: a GTK 3 window (menu bar, entry, button, scrolled list) that
   prints what it receives as `APP ...` lines into the compositor log.
@@ -22,7 +22,7 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
 cargo build
 cc -o testing/gtk-test-app testing/gtk-test-app.c $(pkg-config --cflags --libs gtk+-3.0)
 export XDG_RUNTIME_DIR=$(mktemp -d /tmp/xdg.XXXX)
-python3 testing/smoke_test.py      # or: smoke_test.py gtk / chromium
+python3 testing/smoke_test.py      # or: smoke_test.py start_app / gtk / chromium
 ```
 
 Logs and screenshots are written to the current directory, so run it from a scratch
@@ -31,14 +31,12 @@ directory if you don't want them in the checkout.
 For a one-off experiment, write a short script:
 
 ```python
-import sys, time
+import sys
 sys.path.insert(0, "testing")
 from mcp_client import Client
 
 with Client(log="run.log") as c:
-    c.call("start_app", program="./chromium.sh")
-    wid = c.wait_for_window(lambda w: w["title"] == "ready")["id"]
-    time.sleep(1)  # let it finish drawing
+    wid = c.start_app("./chromium.sh")["id"]  # returns once it has drawn
     c.screenshot(wid, "shot.png")
     c.call("left_click", window_id=wid, coordinate=[150, 42])
 ```

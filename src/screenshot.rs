@@ -57,6 +57,17 @@ fn render_error(err: impl fmt::Debug) -> ScreenshotError {
 }
 
 impl Tessera {
+    /// Whether a window has drawn something, so [`Tessera::screenshot`] won't fail
+    /// with [`ScreenshotError::Empty`].
+    pub fn has_content(&self, id: WindowId) -> bool {
+        self.window(id).is_some_and(|window| {
+            !window.bbox().is_empty()
+                && screenshot_bounds(window)
+                    .intersection(crate::output::logical_rect(&self.output))
+                    .is_some_and(|bounds| !bounds.is_empty())
+        })
+    }
+
     /// Renders a window, together with its subsurfaces and popups.
     ///
     /// The image covers the window geometry (which excludes client-side shadows),

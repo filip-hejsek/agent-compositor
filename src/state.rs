@@ -221,6 +221,21 @@ impl Tessera {
         command
     }
 
+    /// The ID the next window will get. Windows created later have this ID or a
+    /// higher one.
+    pub fn next_window_id(&self) -> WindowId {
+        WindowId(self.next_window_id)
+    }
+
+    /// The oldest window with an ID of at least `first` that has drawn something, so
+    /// it can be screenshotted.
+    pub fn first_drawn_window_since(&self, first: WindowId) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .map(window_id)
+            .find(|&id| id.0 >= first.0 && self.has_content(id))
+    }
+
     /// Wraps a new toplevel and gives it the next window ID.
     pub(crate) fn add_window(&mut self, window: Window) {
         let id = WindowId(self.next_window_id);

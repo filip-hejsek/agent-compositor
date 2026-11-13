@@ -4,10 +4,9 @@ Example:
 
     from mcp_client import Client
     with Client() as c:
-        c.call("start_app", program="./chromium.sh")
-        window = c.wait_for_window(lambda w: w["title"] == "ready")
-        c.screenshot(window["id"], "shot.png")
-        c.call("left_click", window_id=window["id"], coordinate=[100, 40])
+        wid = c.start_app("./chromium.sh")["id"]
+        c.screenshot(wid, "shot.png")
+        c.call("left_click", window_id=wid, coordinate=[100, 40])
 
 `call` prints each call and its result. Compositor logs, including what the test
 apps print, go to the file given as `log`.
@@ -93,6 +92,14 @@ class Client:
             status = "ERROR " if result.get("isError") else ""
             print(f"{name} {arguments} -> {status}{' '.join(parts)[:500]}")
         return result
+
+    def start_app(self, program, *args):
+        """Starts an app and returns its first window, once it has drawn."""
+        result = self.call("start_app", program=program, args=list(args))
+        window = result.get("structuredContent", {}).get("window")
+        if not window:
+            raise RuntimeError(f"{program}: no window: {result}")
+        return window
 
     def windows(self):
         response = self.request("tools/call", {"name": "list_windows", "arguments": {}})

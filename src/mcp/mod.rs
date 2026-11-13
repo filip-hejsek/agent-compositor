@@ -8,8 +8,8 @@
 use std::{
     error::Error,
     io::Cursor,
-    os::fd::AsFd,
-    process::Stdio,
+    os::{fd::AsFd, unix::process::ExitStatusExt},
+    process::{ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -42,9 +42,10 @@ use crate::{Commits, Event, InputError, MouseButton, Tessera, WindowId};
 mod schema;
 
 const INSTRUCTIONS: &str = "\
-A headless Wayland compositor. Start graphical apps with start_app, find their \
-windows with list_windows, and look at them with screenshot. A window appears some \
-time after its app starts, so call list_windows again if it is not there yet.
+A headless Wayland compositor. Start graphical apps with start_app, which waits \
+for the app's first window and returns it, find other windows with list_windows, and \
+look at them with screenshot. If an app has no window yet when start_app returns, \
+call list_windows later.
 
 There is no global screen: every window has its own coordinate space. Always pass \
 window_id, and only use coordinates from that window's latest screenshot. Take a \
@@ -67,6 +68,13 @@ const SETTLE_FIRST_COMMIT: Duration = Duration::from_millis(300);
 const SETTLE_MAX: Duration = Duration::from_secs(1);
 /// How often to check for commits while settling.
 const SETTLE_POLL: Duration = Duration::from_millis(10);
+
+/// How long `start_app` waits for a new window, and how often it checks.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+const START_POLL: Duration = Duration::from_millis(20);
+/// How long `start_app` waits for a new window to settle, at most. Longer than
+/// `SETTLE_MAX`, because apps often draw a few times while they start.
+const START_SETTLE_MAX: Duration = Duration::from_secs(2);
 
 /// A piece of work for the compositor thread.
 type Job = Box<dyn FnOnce(&mut Tessera) + Send>;
@@ -156,6 +164,32 @@ struct StartAppParams {
 struct StartAppResult {
     /// Process ID of the started program.
     pid: u32,
+    /// The first window that opened after the program started, once it has drawn,
+    /// or null if none did within 5 s. It isn't matched by process, so a program that
+    /// hands over to a running instance of the app still gets its window.
+    window: Option<WindowEntry>,
+    /// How the program exited, if it did while start_app waited. A program that
+    /// fails exits before opening a window.
+    exit: Option<ExitInfo>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ExitInfo {
+    /// The exit code, if the program exited normally.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<i32>,
+    /// The signal that killed the program, if one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signal: Option<i32>,
+}
+
+impl From<ExitStatus> for ExitInfo {
+    fn from(status: ExitStatus) -> Self {
+        Self {
+            code: status.code(),
+            signal: status.signal(),
+        }
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -306,6 +340,16 @@ impl Server {
     ///
     /// The commits must be read in the same job as the input, so none are missed.
     async fn settle(&self, id: WindowId, commits: Option<Commits>) -> Result<(), McpError> {
+        self.settle_within(id, commits, SETTLE_MAX).await
+    }
+
+    /// Like [`Server::settle`], giving up after `max` rather than `SETTLE_MAX`.
+    async fn settle_within(
+        &self,
+        id: WindowId,
+        commits: Option<Commits>,
+        max: Duration,
+    ) -> Result<(), McpError> {
         let Some(before) = commits else {
             return Ok(());
         };
@@ -328,7 +372,7 @@ impl Server {
                 _ if now - start >= SETTLE_FIRST_COMMIT => break "no commit",
                 _ => {}
             }
-            if now - start >= SETTLE_MAX {
+            if now - start >= max {
                 break "still drawing";
             }
         };
@@ -363,20 +407,80 @@ impl Server {
         .await
     }
 
-    /// Starts a graphical program inside the compositor.
+    /// Starts a graphical program inside the compositor and waits up to 5 s for a new
+    /// window to open and finish drawing, or for the program to exit.
     #[tool]
     async fn start_app(
         &self,
         Parameters(params): Parameters<StartAppParams>,
     ) -> Result<Json<StartAppResult>, String> {
-        let result = self
-            .run(move |state| start_app(state, &params.program, &params.args))
-            .await;
-        match result {
-            Ok(Ok(pid)) => Ok(Json(StartAppResult { pid })),
-            Ok(Err(err)) => Err(err),
-            Err(err) => Err(err.message.into_owned()),
-        }
+        self.start_and_wait(params)
+            .await
+            .map(Json)
+            .map_err(|err| match err {
+                StartError::Tool(message) => message,
+                StartError::Mcp(err) => err.message.into_owned(),
+            })
+    }
+
+    async fn start_and_wait(&self, params: StartAppParams) -> Result<StartAppResult, StartError> {
+        let (exit_sender, mut exit) = oneshot::channel();
+        let (pid, first) = self
+            .run(move |state| {
+                // Read before starting, so the app's windows come after it
+                let first = state.next_window_id();
+                start_app(state, &params.program, &params.args, exit_sender).map(|pid| (pid, first))
+            })
+            .await??;
+
+        // Wait for any new window rather than one of this process: wrapper scripts
+        // and apps that hand over to a running instance open it from another one
+        let start = Instant::now();
+        let mut status = None;
+        let window = loop {
+            tokio::time::sleep(START_POLL).await;
+            let window = self
+                .run(move |state| {
+                    let id = state.first_drawn_window_since(first)?;
+                    Some((id, state.commits(id)))
+                })
+                .await?;
+            if window.is_some() {
+                break window;
+            }
+            if status.is_none() {
+                status = exit.try_recv().ok();
+            }
+            // A program that exits successfully may have handed over to another process
+            if status.is_some_and(|status: ExitStatus| !status.success())
+                || start.elapsed() >= START_TIMEOUT
+            {
+                break None;
+            }
+        };
+
+        let window = match window {
+            Some((id, commits)) => {
+                // Count the first frame as the reaction to wait for, so the wait ends
+                // once the window has been idle since its latest one
+                let before = commits.map(|commits| Commits {
+                    count: commits.count.saturating_sub(1),
+                    ..commits
+                });
+                self.settle_within(id, before, START_SETTLE_MAX).await?;
+                self.run(move |state| state.window_info(id))
+                    .await?
+                    .map(window_entry)
+            }
+            None => None,
+        };
+        let status = status.or_else(|| exit.try_recv().ok());
+        tracing::info!(pid, window = ?window.as_ref().map(|w| w.id), ?status, elapsed_ms = start.elapsed().as_millis(), "app started");
+        Ok(StartAppResult {
+            pid,
+            window,
+            exit: status.map(ExitInfo::from),
+        })
     }
 
     /// Lists the open windows.
@@ -387,12 +491,7 @@ impl Server {
                 let ids: Vec<_> = state.windows.iter().map(crate::state::window_id).collect();
                 ids.into_iter()
                     .filter_map(|id| state.window_info(id))
-                    .map(|info| WindowEntry {
-                        id: info.id.0,
-                        title: info.title,
-                        app_id: info.app_id,
-                        pid: info.pid,
-                    })
+                    .map(window_entry)
                     .collect()
             })
             .await?;
@@ -630,7 +729,41 @@ impl ServerHandler for Server {
     }
 }
 
-fn start_app(state: &Tessera, program: &str, args: &[String]) -> Result<u32, String> {
+/// Why `start_app` failed: the program couldn't be started (a tool error), or the
+/// compositor is gone.
+enum StartError {
+    Tool(String),
+    Mcp(McpError),
+}
+
+impl From<String> for StartError {
+    fn from(message: String) -> Self {
+        Self::Tool(message)
+    }
+}
+
+impl From<McpError> for StartError {
+    fn from(err: McpError) -> Self {
+        Self::Mcp(err)
+    }
+}
+
+fn window_entry(info: crate::WindowInfo) -> WindowEntry {
+    WindowEntry {
+        id: info.id.0,
+        title: info.title,
+        app_id: info.app_id,
+        pid: info.pid,
+    }
+}
+
+/// Starts a program, and sends its exit status to `exited` when it exits.
+fn start_app(
+    state: &Tessera,
+    program: &str,
+    args: &[String],
+    exited: oneshot::Sender<ExitStatus>,
+) -> Result<u32, String> {
     // stdout belongs to the MCP connection
     let stderr = std::io::stderr()
         .as_fd()
@@ -650,6 +783,7 @@ fn start_app(state: &Tessera, program: &str, args: &[String]) -> Result<u32, Str
     thread::spawn(move || {
         if let Ok(status) = child.wait() {
             tracing::info!(pid, %status, "exited");
+            let _ = exited.send(status);
         }
     });
     Ok(pid)

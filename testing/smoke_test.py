@@ -35,9 +35,9 @@ def test_gtk():
     app_lines.seen = 0
 
     with Client(log=log) as c:
-        c.call("start_app", program="./gtk-test-app")
-        wid = c.wait_for_window(lambda w: w["title"] == "GTK test app")["id"]
-        time.sleep(0.5)
+        window = c.start_app("./gtk-test-app")
+        check("start_app returns the window", window["title"] == "GTK test app")
+        wid = window["id"]
 
         r = c.call("left_click", window_id=wid, coordinate=[200, 47])
         check("click needs a screenshot first", r.get("isError"))
@@ -74,11 +74,18 @@ def test_gtk():
 
 def test_chromium():
     with Client(log="chromium.log") as c:
-        c.call("start_app", program="./chromium.sh")
-        window = c.wait_for_window(lambda w: w["title"] == "ready")
+        window = c.start_app("./chromium.sh")
+        check("start_app returns the window", window["title"] == "ready")
         wid = window["id"]
-        time.sleep(1)
         c.screenshot(wid, "chromium-0.png")
+
+        # A second instance hands the window over to the first and exits
+        r = c.call("start_app", program="./chromium.sh")["structuredContent"]
+        check(
+            "start_app after a handover",
+            r["exit"] == {"code": 0} and r["window"]["pid"] == window["pid"],
+        )
+        c.call("key", window_id=r["window"]["id"], text="ctrl+w")
 
         def title():
             return next(w["title"] for w in c.windows() if w["id"] == wid)
@@ -123,7 +130,15 @@ def test_chromium():
         check("unknown key is an error", r.get("isError"))
 
 
-TESTS = {"gtk": test_gtk, "chromium": test_chromium}
+def test_start_app():
+    with Client(log="start_app.log") as c:
+        r = c.call("start_app", program="false")
+        check("app that fails", r["structuredContent"]["exit"] == {"code": 1})
+        r = c.call("start_app", program="./no-such-program")
+        check("missing program is an error", r.get("isError"))
+
+
+TESTS = {"start_app": test_start_app, "gtk": test_gtk, "chromium": test_chromium}
 
 for name in sys.argv[1:] or TESTS:
     print(name)

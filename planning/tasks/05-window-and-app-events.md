@@ -22,9 +22,11 @@ that fails at startup leaves the agent calling `list_windows` in vain.
   `src/mcp/mod.rs`, `run_stdio` only logs them (`log_event`).
 - `WindowCreated` is reported at a window's first commit, when its title and app ID
   are known (DECISIONS.md).
-- App exits are only logged, by a reaper thread per app (`start_app` in `src/mcp/mod.rs`).
-  The stdin example has its own spawn code and its own exit channel; TODO.md notes
-  the duplication.
+- App exits are logged by a reaper thread per app (`start_app` in `src/mcp/mod.rs`),
+  which also sends the status over a oneshot channel to the `start_app` tool, so it
+  can report an exit while it waits for the first window (DECISIONS.md). The stdin
+  example has its own spawn code and its own exit channel; TODO.md notes the
+  duplication.
 
 ## Design
 
@@ -32,7 +34,8 @@ that fails at startup leaves the agent calling `list_windows` in vain.
    io::Result<u32>` (or a builder on top of `Tessera::command`) that sets stdin to
    `/dev/null`, stdout to stderr, spawns, and starts the reaper thread. The thread
    sends `(pid, ExitStatus)` over a calloop channel registered in `Tessera::new`;
-   its callback pushes `Event::AppExited { pid, status }`. Use it from `src/mcp/mod.rs` and
+   its callback pushes `Event::AppExited { pid, status }`. `start_app` still needs
+   the exit of its own process while it waits; keep a way to get it. Use it from `src/mcp/mod.rs` and
    `examples/stdin.rs` and delete their copies (closes the TODO item about
    duplicated spawn code). With spawning in one place, also fix the BUGS.md entry
    about apps outliving the compositor if it's simple: `PR_SET_PDEATHSIG` in a
@@ -54,12 +57,6 @@ that fails at startup leaves the agent calling `list_windows` in vain.
    - Skip `WindowTitleChanged`; it is noisy (terminals, browsers loading). The
      title is in `list_windows`.
    - Concurrent calls: whichever finishes first gets the notes. Acceptable.
-4. **`start_app` waits for the app.** Optionally (decide by trying it): wait up to
-   ~5 s until a new window appears or the started process exits, and report which.
-   Don't match windows by PID: wrapper scripts and single-instance apps (a second
-   `chromium` hands over to the first process and exits) break that. Report "no
-   window yet" after the timeout. This makes the INSTRUCTIONS sentence about calling
-   `list_windows` again mostly unnecessary; update it.
 
 Formatting: one line per event, values quoted like the stdin example does
 (`{title:?}`). Exit status: `code=N`, or `signal=N` (`ExitStatusExt::signal`).
@@ -69,8 +66,8 @@ to the model.
 
 ## Testing
 
-- `start_app` with a program that exits at once (`false`) reports `App exited: pid=…
-  code=1`; with a missing program it is still a `start_app` error.
+- An app that exits later (`sh -c 'sleep 6; exit 1'`, after `start_app` gave up
+  waiting) is reported on the next tool result as `App exited: pid=… code=1`.
 - GTK test app: a menu item that opens a dialog (shared with task 04), clicking it
   reports `New window: ... parent=N`; closing reports `Window N closed.`
 - Chromium: `key ctrl+w` reports the window closed (and the app exit).
