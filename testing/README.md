@@ -35,6 +35,7 @@ For a one-off experiment, write a short script:
 
 ```python
 import sys
+
 sys.path.insert(0, "testing")
 from mcp_client import Client
 
