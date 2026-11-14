@@ -64,6 +64,8 @@ static void on_scrolled(GtkAdjustment *adjustment, gpointer data) {
 
 int main(int argc, char **argv) {
     gtk_init(&argc, &argv);
+    // GNOME turns middle click paste off by default; the smoke test needs it
+    g_object_set(gtk_settings_get_default(), "gtk-enable-primary-paste", TRUE, NULL);
 
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "GTK test app");

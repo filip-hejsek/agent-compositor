@@ -11,8 +11,9 @@
 //! focus and [`Tessera::pointer_move`] puts the pointer in it, at a position in the
 //! window's last screenshot. Buttons, scrolling and keys then go wherever the focus is.
 //!
-//! All windows share one clipboard: [`Tessera::set_clipboard`] puts text on it, and
-//! [`Tessera::request_clipboard`] with [`read_clipboard`] reads its text.
+//! All windows share one clipboard and one primary selection ([`Selection`]):
+//! [`Tessera::set_clipboard`] puts text on one, and [`Tessera::request_clipboard`]
+//! with [`read_clipboard`] reads its text.
 
 #![allow(irrefutable_let_patterns)]
 
@@ -33,7 +34,7 @@ mod screenshot;
 mod state;
 mod zoom;
 
-pub use clipboard::{ClipboardError, ClipboardText, read_clipboard};
+pub use clipboard::{ClipboardError, ClipboardText, Selection, read_clipboard};
 pub use config::{Config, ImageLimits};
 pub use input::{InputError, MouseButton, check_text};
 pub use manage::WindowError;

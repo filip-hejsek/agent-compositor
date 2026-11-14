@@ -549,6 +549,49 @@ def test_clipboard():
             text(r) == big,
         )
 
+        # The primary selection: selecting copies, middle click pastes
+        c.call("left_click", window_id=gtk, coordinate=[200, 47])
+        c.call("key", window_id=gtk, text="ctrl+a")
+        c.call("type", window_id=gtk, text="selected in GTK")
+        c.call("key", window_id=gtk, text="ctrl+a")
+        r = c.call("get_clipboard", selection="primary")
+        check(
+            f"primary selection after selecting in GTK ({text(r)})",
+            text(r) == "selected in GTK",
+        )
+        r = c.call("get_clipboard")
+        check(
+            f"selecting leaves the clipboard alone ({text(r)[:20]})",
+            text(r) == big,
+        )
+        c.call("left_click", window_id=chromium, coordinate=[150, 42])
+        c.call("key", window_id=chromium, text="ctrl+a")
+        c.call("key", window_id=chromium, text="Delete")
+        r = c.call("set_clipboard", text="primary from the agent", selection="primary")
+        check(
+            f"set_clipboard primary ({text(r)})",
+            text(r) == "Put 22 characters on the primary selection.",
+        )
+        c.call("middle_click", window_id=chromium, coordinate=[150, 42])
+        check(
+            f"middle click pastes in Chromium ({title()[-40:]})",
+            title().endswith("entry=primary from the agent"),
+        )
+        c.call("left_click", window_id=gtk, coordinate=[200, 47])
+        c.call("key", window_id=gtk, text="ctrl+a")
+        c.call("key", window_id=gtk, text="Delete")
+        c.call("set_clipboard", text="primary in GTK", selection="primary")
+        c.call("middle_click", window_id=gtk, coordinate=[200, 47])
+        check(
+            f"middle click pastes in GTK ({gtk_entry()})",
+            gtk_entry() == 'APP entry "primary in GTK"',
+        )
+        r = c.call("get_clipboard")
+        check(
+            f"the clipboard is unchanged ({text(r)[:20]})",
+            text(r) == big,
+        )
+
 
 def texts(result):
     return [b["text"] for b in result["content"] if b["type"] == "text"]

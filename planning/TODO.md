@@ -16,8 +16,6 @@ has detailed instructions in [tasks/](tasks/README.md).
 - Typing characters that aren't on the keyboard switches the client to a temporary
   keymap. Clients with `text-input-v3` could get the text through an input method
   instead.
-- Primary selection (select to copy, middle click to paste), with
-  `zwp_primary_selection`.
 
 ## MCP server
 

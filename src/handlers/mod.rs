@@ -20,6 +20,9 @@ use smithay::wayland::pointer_constraints::PointerConstraintsHandler;
 use smithay::wayland::selection::data_device::{
     DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
 };
+use smithay::wayland::selection::primary_selection::{
+    PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+};
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 
 impl SeatHandler for Tessera {
@@ -41,7 +44,8 @@ impl SeatHandler for Tessera {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let dh = &self.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
-        set_data_device_focus(dh, seat, client);
+        set_data_device_focus(dh, seat, client.clone());
+        set_primary_focus(dh, seat, client);
     }
 }
 
@@ -52,7 +56,7 @@ impl PointerConstraintsHandler for Tessera {}
 //
 
 impl SelectionHandler for Tessera {
-    /// The text on the clipboard, when the compositor owns it.
+    /// The text on a selection, when the compositor owns it.
     type SelectionUserData = Arc<[u8]>;
 
     fn new_selection(
@@ -61,9 +65,7 @@ impl SelectionHandler for Tessera {
         source: Option<SelectionSource>,
         _: Seat<Self>,
     ) {
-        if ty == SelectionTarget::Clipboard {
-            self.client_selection(source);
-        }
+        self.client_selection(ty.into(), source);
     }
 
     fn send_selection(
@@ -74,15 +76,19 @@ impl SelectionHandler for Tessera {
         _: Seat<Self>,
         user_data: &Arc<[u8]>,
     ) {
-        if ty == SelectionTarget::Clipboard {
-            self.send_clipboard(&mime_type, fd, user_data);
-        }
+        self.send_clipboard(ty.into(), &mime_type, fd, user_data);
     }
 }
 
 impl DataDeviceHandler for Tessera {
     fn data_device_state(&mut self) -> &mut DataDeviceState {
         &mut self.data_device_state
+    }
+}
+
+impl PrimarySelectionHandler for Tessera {
+    fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
+        &mut self.primary_selection_state
     }
 }
 

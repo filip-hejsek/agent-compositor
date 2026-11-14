@@ -1,6 +1,7 @@
-//! The clipboard: one per seat, so one shared by all windows.
+//! The clipboard and the primary selection: one of each per seat, so shared by all
+//! windows.
 //!
-//! [`Tessera::set_clipboard`] puts text on it, owned by the compositor, and
+//! [`Tessera::set_clipboard`] puts text on one, owned by the compositor, and
 //! [`Tessera::request_clipboard`] asks for its text, whoever owns it. Data goes
 //! through pipes, written and read on other threads, so a client that reads or
 //! writes slowly doesn't block the compositor.
@@ -23,10 +24,14 @@ use smithay::{
         pipe::{PipeFlags, pipe_with},
     },
     wayland::selection::{
-        SelectionSource,
+        SelectionSource, SelectionTarget,
         data_device::{
-            SelectionRequestError, current_data_device_selection_userdata,
-            request_data_device_client_selection, set_data_device_selection,
+            self, current_data_device_selection_userdata, request_data_device_client_selection,
+            set_data_device_selection,
+        },
+        primary_selection::{
+            self, current_primary_selection_userdata, request_primary_client_selection,
+            set_primary_selection,
         },
     },
 };
@@ -43,14 +48,41 @@ const TEXT_TYPES: [&str; 5] = [
     "STRING",
 ];
 
-/// Why the clipboard's text can't be read.
+/// Which selection: the clipboard (copy with ctrl+c, paste with ctrl+v) or the
+/// primary selection (select text to copy it, middle click to paste).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Selection {
+    #[default]
+    Clipboard,
+    Primary,
+}
+
+impl fmt::Display for Selection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Clipboard => "the clipboard",
+            Self::Primary => "the primary selection",
+        })
+    }
+}
+
+impl From<SelectionTarget> for Selection {
+    fn from(target: SelectionTarget) -> Self {
+        match target {
+            SelectionTarget::Clipboard => Self::Clipboard,
+            SelectionTarget::Primary => Self::Primary,
+        }
+    }
+}
+
+/// Why a selection's text can't be read.
 #[derive(Debug)]
 pub enum ClipboardError {
-    /// Nothing is on the clipboard.
-    Empty,
-    /// What is on the clipboard isn't text. Holds the MIME types it is offered as.
-    NotText(Vec<String>),
-    /// The app that owns the clipboard didn't send it in time.
+    /// Nothing is on the selection.
+    Empty(Selection),
+    /// What is on the selection isn't text. Holds the MIME types it is offered as.
+    NotText(Selection, Vec<String>),
+    /// The app that owns the selection didn't send it in time.
     Timeout,
     Io(io::Error),
 }
@@ -58,17 +90,14 @@ pub enum ClipboardError {
 impl fmt::Display for ClipboardError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => write!(f, "the clipboard is empty"),
-            Self::NotText(types) => write!(
+            Self::Empty(selection) => write!(f, "{selection} is empty"),
+            Self::NotText(selection, types) => write!(
                 f,
-                "the clipboard holds no text, only these types: {}",
+                "{selection} holds no text, only these types: {}",
                 types.join(", ")
             ),
-            Self::Timeout => write!(
-                f,
-                "the app that owns the clipboard didn't send its text in time"
-            ),
-            Self::Io(err) => write!(f, "cannot read the clipboard: {err}"),
+            Self::Timeout => write!(f, "the app that owns it didn't send its text in time"),
+            Self::Io(err) => err.fmt(f),
         }
     }
 }
@@ -81,67 +110,110 @@ impl From<io::Error> for ClipboardError {
     }
 }
 
-/// Text read from the clipboard by [`read_clipboard`].
+/// Text read from a selection by [`read_clipboard`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardText {
     pub text: String,
-    /// Whether the clipboard held more than the limit, so `text` is only its start.
+    /// Whether the selection held more than the limit, so `text` is only its start.
     pub truncated: bool,
     /// Whether the data wasn't valid UTF-8, so invalid parts were replaced with
     /// U+FFFD.
     pub lossy: bool,
 }
 
-/// The clipboard's state in [`Tessera`].
+/// The selections' state in [`Tessera`].
 #[derive(Debug, Default)]
 pub(crate) struct Clipboard {
-    /// The MIME types of the selection a client set last. Only meaningful while a
-    /// client owns the clipboard.
-    client_types: Vec<String>,
+    /// The MIME types of the selection a client set last, for the clipboard and the
+    /// primary selection. Only meaningful while a client owns that selection.
+    client_types: [Vec<String>; 2],
+}
+
+impl Clipboard {
+    fn client_types(&mut self, selection: Selection) -> &mut Vec<String> {
+        &mut self.client_types[selection as usize]
+    }
 }
 
 impl Tessera {
-    /// Puts text on the clipboard, owned by the compositor, offered as the usual MIME
-    /// types of text. Apps paste it as they would any other clipboard.
-    pub fn set_clipboard(&mut self, text: &str) {
-        self.clipboard.client_types.clear();
+    /// Puts text on a selection, owned by the compositor, offered as the usual MIME
+    /// types of text. Apps paste it as they would any other.
+    pub fn set_clipboard(&mut self, selection: Selection, text: &str) {
+        self.clipboard.client_types(selection).clear();
         let data: Arc<[u8]> = Arc::from(text.as_bytes());
         let types = TEXT_TYPES.iter().map(|&ty| ty.to_owned()).collect();
-        set_data_device_selection(&self.display_handle, &self.seat, types, data);
+        let dh = &self.display_handle;
+        match selection {
+            Selection::Clipboard => set_data_device_selection(dh, &self.seat, types, data),
+            Selection::Primary => set_primary_selection(dh, &self.seat, types, data),
+        }
     }
 
-    /// Asks for the clipboard's text, and returns the read end of a pipe that
-    /// receives it. Read it with [`read_clipboard`], on another thread: if a client
-    /// owns the clipboard, it only writes once the compositor has flushed the request
-    /// to it, after this event loop iteration.
-    pub fn request_clipboard(&mut self) -> Result<OwnedFd, ClipboardError> {
+    /// Asks for a selection's text, and returns the read end of a pipe that receives
+    /// it. Read it with [`read_clipboard`], on another thread: if a client owns the
+    /// selection, it only writes once the compositor has flushed the request to it,
+    /// after this event loop iteration.
+    pub fn request_clipboard(&mut self, selection: Selection) -> Result<OwnedFd, ClipboardError> {
         let (read, write) = pipe_with(PipeFlags::CLOEXEC).map_err(io::Error::from)?;
-        let data = current_data_device_selection_userdata(&self.seat).map(|data| data.clone());
+        let data = match selection {
+            Selection::Clipboard => {
+                current_data_device_selection_userdata(&self.seat).map(|data| data.clone())
+            }
+            Selection::Primary => {
+                current_primary_selection_userdata(&self.seat).map(|data| data.clone())
+            }
+        };
         if let Some(data) = data {
             write_in_background(write, data);
             return Ok(read);
         }
-        if self.clipboard.client_types.is_empty() {
-            return Err(ClipboardError::Empty);
+        let types = self.clipboard.client_types(selection);
+        if types.is_empty() {
+            return Err(ClipboardError::Empty(selection));
         }
-        let ty = best_text_type(&self.clipboard.client_types)
-            .ok_or_else(|| ClipboardError::NotText(self.clipboard.client_types.clone()))?;
-        match request_data_device_client_selection(&self.seat, ty.to_owned(), write) {
+        let ty = best_text_type(types)
+            .ok_or_else(|| ClipboardError::NotText(selection, types.clone()))?
+            .to_owned();
+        let requested = match selection {
+            Selection::Clipboard => request_data_device_client_selection(&self.seat, ty, write)
+                .map_err(|err| match err {
+                    data_device::SelectionRequestError::NoSelection => None,
+                    err => Some(io::Error::other(err)),
+                }),
+            Selection::Primary => {
+                request_primary_client_selection(&self.seat, ty, write).map_err(|err| match err {
+                    primary_selection::SelectionRequestError::NoSelection => None,
+                    err => Some(io::Error::other(err)),
+                })
+            }
+        };
+        match requested {
             Ok(()) => Ok(read),
-            Err(SelectionRequestError::NoSelection) => Err(ClipboardError::Empty),
-            Err(err) => Err(ClipboardError::Io(io::Error::other(err))),
+            Err(None) => Err(ClipboardError::Empty(selection)),
+            Err(Some(err)) => Err(ClipboardError::Io(err)),
         }
     }
 
-    /// A client set or cleared the clipboard.
-    pub(crate) fn client_selection(&mut self, source: Option<SelectionSource>) {
-        self.clipboard.client_types = source.map(|s| s.mime_types()).unwrap_or_default();
-        tracing::debug!(types = ?self.clipboard.client_types, "clipboard set by a client");
+    /// A client set or cleared a selection.
+    pub(crate) fn client_selection(
+        &mut self,
+        selection: Selection,
+        source: Option<SelectionSource>,
+    ) {
+        let types = source.map(|s| s.mime_types()).unwrap_or_default();
+        tracing::debug!(?selection, ?types, "selection set by a client");
+        *self.clipboard.client_types(selection) = types;
     }
 
-    /// A client pastes the compositor's clipboard.
-    pub(crate) fn send_clipboard(&mut self, mime_type: &str, fd: OwnedFd, data: &Arc<[u8]>) {
-        tracing::debug!(mime_type, len = data.len(), "clipboard pasted");
+    /// A client pastes a selection the compositor owns.
+    pub(crate) fn send_clipboard(
+        &mut self,
+        selection: Selection,
+        mime_type: &str,
+        fd: OwnedFd,
+        data: &Arc<[u8]>,
+    ) {
+        tracing::debug!(?selection, mime_type, len = data.len(), "selection pasted");
         write_in_background(fd, data.clone());
     }
 }
@@ -174,10 +246,10 @@ fn write_in_background(fd: OwnedFd, data: Arc<[u8]>) {
             Ok(()) => {}
             // The reader stopped reading, which is its right
             Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {}
-            Err(err) => tracing::warn!("cannot write the clipboard: {err}"),
+            Err(err) => tracing::warn!("cannot write a selection: {err}"),
         });
     if let Err(err) = spawned {
-        tracing::warn!("cannot start a thread to write the clipboard: {err}");
+        tracing::warn!("cannot start a thread to write a selection: {err}");
     }
 }
 

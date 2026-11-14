@@ -28,7 +28,7 @@ use smithay::{
     wayland::{
         compositor::{CompositorClientState, CompositorState, get_parent, with_states},
         output::OutputManagerState,
-        selection::data_device::DataDeviceState,
+        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::xdg::{XdgShellState, XdgToplevelSurfaceData},
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -122,6 +122,7 @@ pub struct Tessera {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Tessera>,
     pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
     pub activation_state: XdgActivationState,
     pub popups: PopupManager,
 
@@ -148,6 +149,8 @@ impl Tessera {
 
         // Data device is responsible for clipboard and drag-and-drop
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        // The primary selection: select text to copy it, middle click to paste
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
 
         // Started apps get activation tokens, to tell which windows are theirs
         let activation_state = XdgActivationState::new::<Self>(&dh);
@@ -224,6 +227,7 @@ impl Tessera {
             output_manager_state,
             seat_state,
             data_device_state,
+            primary_selection_state,
             activation_state,
             popups,
             seat,

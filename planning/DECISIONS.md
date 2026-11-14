@@ -260,8 +260,16 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   titles. Notes that the result itself says are dropped: `start_app`'s window and
   exit, and `close_window`'s window. Rejected: MCP notifications
   (`notifications/message`), since hosts don't show them to the model.
-- One clipboard, shared by all windows, since there is one seat. Only the regular
-  clipboard (`wl_data_device`); the primary selection is in TODO.md.
+- One clipboard, shared by all windows, since there is one seat, and likewise one
+  primary selection (`zwp_primary_selection`; select to copy, middle click to
+  paste). Both work the same way, through `Selection`: the tools take
+  `selection: "clipboard" | "primary"`, defaulting to the clipboard, rather than
+  having separate primary tools. The primary selection's focus follows the keyboard
+  focus, as the clipboard's does. Rejected: the GTK-private
+  `gtk_primary_selection`, since GTK 3.24 and Chromium use
+  `zwp_primary_selection`. GNOME turns middle click paste off by default
+  (`gtk-enable-primary-paste`), and GTK and Chromium follow it, so the test apps
+  turn it on; selecting still sets the primary selection with it off.
   `set_clipboard` makes the compositor own the selection, offered as
   `text/plain;charset=utf-8`, `UTF8_STRING`, `text/plain`, `TEXT` and `STRING`
   (X11-style names for Xwayland and some toolkits). `get_clipboard` returns the

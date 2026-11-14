@@ -41,7 +41,9 @@ use smithay::{
 };
 use tokio::sync::oneshot;
 
-use crate::{Commits, Config, Event, MouseButton, Screenshot, Tessera, WindowId};
+use crate::{
+    ClipboardError, Commits, Config, Event, MouseButton, Screenshot, Selection, Tessera, WindowId,
+};
 
 mod actions;
 mod schema;
@@ -361,10 +363,60 @@ struct PreviewParams {
     window_ids: Option<Vec<u64>>,
 }
 
+/// Which selection a clipboard tool uses.
+#[derive(Deserialize, JsonSchema, Clone, Copy, Default)]
+#[serde(rename_all = "lowercase")]
+enum SelectionParam {
+    /// The clipboard: copy with ctrl+c, paste with ctrl+v.
+    #[default]
+    Clipboard,
+    /// The primary selection: selecting text copies it, middle_click pastes it.
+    Primary,
+}
+
+impl From<SelectionParam> for Selection {
+    fn from(selection: SelectionParam) -> Self {
+        match selection {
+            SelectionParam::Clipboard => Self::Clipboard,
+            SelectionParam::Primary => Self::Primary,
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct GetClipboardParams {
+    /// "clipboard" (the default) or "primary", the primary selection.
+    #[serde(default)]
+    selection: SelectionParam,
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct SetClipboardParams {
-    /// The text to put on the clipboard.
+    /// The text to put on the selection.
     text: String,
+    /// "clipboard" (the default) or "primary", the primary selection.
+    #[serde(default)]
+    selection: SelectionParam,
+}
+
+/// The message for a `get_clipboard` error, naming the selection.
+fn clipboard_error(selection: Selection, err: ClipboardError) -> String {
+    match err {
+        ClipboardError::Empty(_) | ClipboardError::NotText(..) => err.to_string(),
+        ClipboardError::Timeout | ClipboardError::Io(_) => {
+            format!("cannot read {selection}: {err}")
+        }
+    }
+}
+
+/// "The clipboard" or "The primary selection", to start a sentence.
+fn selection_name(selection: Selection) -> String {
+    let name = selection.to_string();
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 #[tool_router]
@@ -931,12 +983,21 @@ impl Server {
     }
 
     /// Returns the text on the clipboard, which all windows share. To copy from an
-    /// app, select the text and press ctrl+c in it first.
+    /// app, select the text and press ctrl+c in it first. With selection "primary",
+    /// returns the primary selection instead: the text last selected in an app.
     #[tool(annotations(read_only_hint = true))]
-    async fn get_clipboard(&self) -> Result<CallToolResult, McpError> {
-        let fd = match self.run(|state| state.request_clipboard()).await? {
+    async fn get_clipboard(
+        &self,
+        Parameters(params): Parameters<GetClipboardParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let selection = Selection::from(params.selection);
+        let name = selection_name(selection);
+        let fd = match self
+            .run(move |state| state.request_clipboard(selection))
+            .await?
+        {
             Ok(fd) => fd,
-            Err(err) => return Ok(tool_error(err.to_string())),
+            Err(err) => return Ok(tool_error(clipboard_error(selection, err))),
         };
         // A client only writes once the request is flushed, after this job, so read
         // on another thread
@@ -947,39 +1008,42 @@ impl Server {
         .map_err(|err| McpError::internal_error(err.to_string(), None))?;
         let text = match text {
             Ok(text) => text,
-            Err(err) => return Ok(tool_error(err.to_string())),
+            Err(err) => return Ok(tool_error(clipboard_error(selection, err))),
         };
         let mut content = vec![ContentBlock::text(if text.text.is_empty() {
-            "The clipboard holds an empty text.".to_owned()
+            format!("{name} holds an empty text.")
         } else {
             text.text
         })];
         if text.truncated {
             content.push(ContentBlock::text(format!(
-                "The clipboard holds more text; this is the first {} MiB.",
+                "{name} holds more text; this is the first {} MiB.",
                 CLIPBOARD_LIMIT / (1024 * 1024)
             )));
         }
         if text.lossy {
-            content.push(ContentBlock::text(
-                "The clipboard's text wasn't valid UTF-8; invalid bytes became U+FFFD.",
-            ));
+            content.push(ContentBlock::text(format!(
+                "{name} wasn't valid UTF-8; invalid bytes became U+FFFD."
+            )));
         }
         Ok(CallToolResult::success(content))
     }
 
     /// Puts text on the clipboard, which all windows share. To paste it, press ctrl+v
-    /// (key) in a window, with a text field focused.
+    /// (key) in a window, with a text field focused. With selection "primary", puts
+    /// it on the primary selection instead, which middle_click pastes in apps that
+    /// have middle click paste turned on (GNOME turns it off by default).
     #[tool]
     async fn set_clipboard(
         &self,
         Parameters(params): Parameters<SetClipboardParams>,
     ) -> Result<CallToolResult, McpError> {
         let chars = params.text.chars().count();
-        self.run(move |state| state.set_clipboard(&params.text))
+        let selection = Selection::from(params.selection);
+        self.run(move |state| state.set_clipboard(selection, &params.text))
             .await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-            "Put {chars} characters on the clipboard."
+            "Put {chars} characters on {selection}."
         ))]))
     }
 
