@@ -68,7 +68,7 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `wait` | Waits `duration` seconds (up to 300). |
 
 Every input tool takes a `window_id`. While a mouse button or keys are held in one
-window, actions that would move the pointer or keyboard focus to another window fail. `start_app` and the input tools also take
+window, actions that would move the pointer or keyboard focus to another window fail. `start_app`, `resize_window` and the input tools also take
 `screenshot`: if true, the result includes a screenshot of the window, taken once the
 action has settled, saving a separate `screenshot` call. Coordinates are `[x, y]` in the pixels of the
 window's latest screenshot, so a window needs a screenshot before its first click, and

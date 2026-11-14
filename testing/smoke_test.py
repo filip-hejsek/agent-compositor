@@ -322,6 +322,15 @@ def test_windows():
         c.screenshot(chromium, "windows-chromium-popup.png")
         c.call("key", window_id=chromium, text="Escape")
         check("popup closed", info(chromium)["size"] == [500, 60])
+        r = c.call("resize_window", window_id=chromium, size=[600, 400], screenshot=True)
+        check(
+            "resize_window with a screenshot",
+            r["content"][1]["text"] == f"Window {chromium}, 600×400 pixels."
+            and save_image(r, "windows-chromium-resized.png"),
+        )
+        # The entry; the title bar's icon would open a menu
+        r = c.call("left_click", window_id=chromium, coordinate=[150, 42])
+        check("click after resize_window's screenshot", not r.get("isError"))
         r = c.call("resize_window", window_id=chromium, size=[5000, 400])
         check("resize_window clamps", "1280×400 pixels (clamped" in r["content"][0]["text"])
         check("clamped size", info(chromium)["size"] == [1280, 400])

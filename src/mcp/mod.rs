@@ -234,6 +234,9 @@ struct ResizeParams {
     window_id: u64,
     /// [width, height] in screenshot pixels, at most the output size (1280×720).
     size: [u32; 2],
+    /// Also return a screenshot of the window, taken after it has settled.
+    #[serde(default)]
+    screenshot: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -804,7 +807,8 @@ impl Server {
             text += " (clamped to the output)";
         }
         text += ".";
-        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+        let result = CallToolResult::success(vec![ContentBlock::text(text)]);
+        self.with_screenshot(result, id, params.screenshot).await
     }
 
     /// Clicks the left mouse button in a window at [x, y] (pixel space of that window's

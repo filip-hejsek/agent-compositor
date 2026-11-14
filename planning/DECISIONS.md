@@ -195,7 +195,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   screenshots); below 1 is an error. It sends a configure with that size and
   settles. The app may pick another size; the result says what was requested
   (and if it was clamped), and the stale-screenshot check makes the agent take a
-  new screenshot. No `screenshot` parameter, unlike the input tools.
+  new screenshot. It takes `screenshot` like the input tools; `close_window` doesn't,
+  since the window is usually gone afterwards.
 - When the compositor has stopped, every tool fails with a protocol error, since the
   agent can't do anything about it.
 - `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
