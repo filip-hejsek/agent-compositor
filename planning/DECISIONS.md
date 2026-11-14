@@ -70,7 +70,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 
 - One seat, so one keyboard focus and one pointer, moved to the window each action
   addresses. Separate seats per window were rejected for now: toolkit support for
-  several seats is uneven.
+  several seats is uneven. One seat per client, each visible only to its client,
+  avoids that and was considered, but deferred because Smithay's seat global
+  can't be hidden from other clients (see TODO.md).
 - Pointer positions are in the pixel space of the window's last screenshot (whose
   origin is the window geometry's top-left corner). Positions need a screenshot
   first, and are rejected if the window changed size or scale since, rather than

@@ -13,6 +13,15 @@ has detailed instructions in [tasks/](tasks/README.md).
 - Popup grabs: `xdg_popup.grab` is ignored. Menus in GTK 3 and Chromium work
   without them (clicking items, arrow keys, Escape, clicking elsewhere in the same
   window). Without grabs, a click in another window doesn't close a menu.
+- A tool for dismissing a window's popups explicitly (sending `popup_done`).
+- One seat per client (Wayland connection), each visible only to its client, so
+  interleaved actions in windows of different clients don't interfere (focus,
+  held keys and buttons, popup grabs). Each client still sees one seat, so
+  toolkit multi-seat support doesn't matter. Needs Smithay's seat global to be
+  filterable per client (`SeatGlobalData` has no `can_view` filter; upstream a
+  filter option). To investigate: sharing one clipboard and primary selection
+  between the seats, which the protocol allows when each client sees only one
+  seat, but Smithay's selection state is per seat.
 - Typing characters that aren't on the keyboard switches the client to a temporary
   keymap. Clients with `text-input-v3` could get the text through an input method
   instead.
@@ -20,6 +29,10 @@ has detailed instructions in [tasks/](tasks/README.md).
 ## MCP server
 
 - Open question: an HTTP transport, in addition to stdio.
+- Expose clients (Wayland connections) to the agent: a tool listing clients with
+  their PIDs, and the client ID in window info.
+- An agent portal: an xdg-desktop-portal backend whose file chooser skips the
+  dialog and asks the agent for the path.
 - Open question: should new windows start at the output size (configured
   maximized-like)? Today apps pick their own size, usually small, which works;
   `resize_window` enlarges one when needed.
