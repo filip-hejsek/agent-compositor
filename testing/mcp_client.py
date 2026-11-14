@@ -90,7 +90,7 @@ class Client:
                 for c in result.get("content", [])
             ]
             status = "ERROR " if result.get("isError") else ""
-            print(f"{name} {arguments} -> {status}{' '.join(parts)[:500]}")
+            print(f"{name} {str(arguments)[:300]} -> {status}{' '.join(parts)[:500]}")
         return result
 
     def call_all(self, *calls):

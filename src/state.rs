@@ -109,6 +109,7 @@ pub struct Tessera {
     pub(crate) commits: HashMap<WindowId, Commits>,
     /// Apps started with [`Tessera::spawn`].
     pub(crate) apps: crate::apps::Apps,
+    pub(crate) clipboard: crate::clipboard::Clipboard,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -205,6 +206,7 @@ impl Tessera {
             seat_input: Default::default(),
             commits: HashMap::new(),
             apps: crate::apps::Apps::new(exit_sender),
+            clipboard: Default::default(),
 
             compositor_state,
             xdg_shell_state,

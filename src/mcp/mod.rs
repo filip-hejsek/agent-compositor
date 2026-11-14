@@ -66,7 +66,8 @@ screenshot in the same call. The window you act on gets keyboard \
 focus, and keys go to whatever has focus inside it. Keyboard shortcuts are often \
 more reliable than the mouse, for example for dropdowns and scrolling. For short \
 sequences, such as click, type and key Return, use run_actions. Use zoom \
-to read small text. To see what many windows show at once, for example after an \
+to read small text. To move text in or out of apps, use set_clipboard and \
+get_clipboard with ctrl+v and ctrl+c. To see what many windows show at once, for example after an \
 app opened several, use preview_windows. Results end with notes about windows \
 that opened or closed and apps that exited since the previous result.";
 
@@ -90,6 +91,11 @@ const START_SETTLE_MAX: Duration = Duration::from_secs(2);
 /// The most windows `preview_windows` shows images of in one call, to keep the
 /// number of images in the conversation down.
 const MAX_PREVIEWS: usize = 16;
+
+/// The most text `get_clipboard` returns, and how long it waits for the app that owns
+/// the clipboard to send it.
+const CLIPBOARD_LIMIT: usize = 1024 * 1024;
+const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A piece of work for the compositor thread.
 type Job = Box<dyn FnOnce(&mut Tessera) + Send>;
@@ -352,6 +358,12 @@ struct ZoomParams {
 struct PreviewParams {
     /// The windows to show, from list_windows. All open windows if omitted.
     window_ids: Option<Vec<u64>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SetClipboardParams {
+    /// The text to put on the clipboard.
+    text: String,
 }
 
 #[tool_router]
@@ -912,6 +924,59 @@ impl Server {
         Parameters(params): Parameters<KeyParams>,
     ) -> Result<CallToolResult, McpError> {
         self.act(Action::Key(params)).await
+    }
+
+    /// Returns the text on the clipboard, which all windows share. To copy from an
+    /// app, select the text and press ctrl+c in it first.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_clipboard(&self) -> Result<CallToolResult, McpError> {
+        let fd = match self.run(|state| state.request_clipboard()).await? {
+            Ok(fd) => fd,
+            Err(err) => return Ok(tool_error(err.to_string())),
+        };
+        // A client only writes once the request is flushed, after this job, so read
+        // on another thread
+        let text = tokio::task::spawn_blocking(move || {
+            crate::read_clipboard(fd, CLIPBOARD_LIMIT, CLIPBOARD_TIMEOUT)
+        })
+        .await
+        .map_err(|err| McpError::internal_error(err.to_string(), None))?;
+        let text = match text {
+            Ok(text) => text,
+            Err(err) => return Ok(tool_error(err.to_string())),
+        };
+        let mut content = vec![ContentBlock::text(if text.text.is_empty() {
+            "The clipboard holds an empty text.".to_owned()
+        } else {
+            text.text
+        })];
+        if text.truncated {
+            content.push(ContentBlock::text(format!(
+                "The clipboard holds more text; this is the first {} MiB.",
+                CLIPBOARD_LIMIT / (1024 * 1024)
+            )));
+        }
+        if text.lossy {
+            content.push(ContentBlock::text(
+                "The clipboard's text wasn't valid UTF-8; invalid bytes became U+FFFD.",
+            ));
+        }
+        Ok(CallToolResult::success(content))
+    }
+
+    /// Puts text on the clipboard, which all windows share. To paste it, press ctrl+v
+    /// (key) in a window, with a text field focused.
+    #[tool]
+    async fn set_clipboard(
+        &self,
+        Parameters(params): Parameters<SetClipboardParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let chars = params.text.chars().count();
+        self.run(move |state| state.set_clipboard(&params.text))
+            .await?;
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Put {chars} characters on the clipboard."
+        ))]))
     }
 
     /// Run a sequence of actions in order. Stops at the first failure; later actions

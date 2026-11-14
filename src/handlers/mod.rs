@@ -1,6 +1,8 @@
 mod compositor;
 mod xdg_shell;
 
+use std::{os::fd::OwnedFd, sync::Arc};
+
 use crate::Tessera;
 
 //
@@ -15,10 +17,10 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::Serial;
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::pointer_constraints::PointerConstraintsHandler;
-use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
     DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
 };
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 
 impl SeatHandler for Tessera {
     type KeyboardFocus = WlSurface;
@@ -50,7 +52,32 @@ impl PointerConstraintsHandler for Tessera {}
 //
 
 impl SelectionHandler for Tessera {
-    type SelectionUserData = ();
+    /// The text on the clipboard, when the compositor owns it.
+    type SelectionUserData = Arc<[u8]>;
+
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        source: Option<SelectionSource>,
+        _: Seat<Self>,
+    ) {
+        if ty == SelectionTarget::Clipboard {
+            self.client_selection(source);
+        }
+    }
+
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _: Seat<Self>,
+        user_data: &Arc<[u8]>,
+    ) {
+        if ty == SelectionTarget::Clipboard {
+            self.send_clipboard(&mime_type, fd, user_data);
+        }
+    }
 }
 
 impl DataDeviceHandler for Tessera {

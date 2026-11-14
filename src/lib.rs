@@ -10,10 +10,14 @@
 //! Input goes to one window at a time: [`Tessera::focus_window`] gives it keyboard
 //! focus and [`Tessera::pointer_move`] puts the pointer in it, at a position in the
 //! window's last screenshot. Buttons, scrolling and keys then go wherever the focus is.
+//!
+//! All windows share one clipboard: [`Tessera::set_clipboard`] puts text on it, and
+//! [`Tessera::request_clipboard`] with [`read_clipboard`] reads its text.
 
 #![allow(irrefutable_let_patterns)]
 
 mod apps;
+mod clipboard;
 mod handlers;
 mod input;
 mod manage;
@@ -28,6 +32,7 @@ mod screenshot;
 mod state;
 mod zoom;
 
+pub use clipboard::{ClipboardError, ClipboardText, read_clipboard};
 pub use input::{InputError, MouseButton, check_text};
 pub use manage::WindowError;
 pub use preview::{PREVIEW_SIZE, Preview};

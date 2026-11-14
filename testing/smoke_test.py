@@ -2,7 +2,7 @@
 
 Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
 
-    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch]...
+    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard]...
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
@@ -477,6 +477,78 @@ def test_batch():
         )
 
 
+def test_clipboard():
+    log = "clipboard.log"
+
+    def gtk_entry():
+        with open(log) as f:
+            lines = [line.strip() for line in f if line.startswith("APP entry ")]
+        return lines[-1] if lines else None
+
+    with Client(log=log) as c:
+        r = c.call("get_clipboard")
+        check("empty clipboard is an error", r.get("isError"))
+
+        gtk = c.start_app("./gtk-test-app")["id"]
+        chromium = c.start_app("./chromium.sh")["id"]
+        c.screenshot(gtk, "clipboard-gtk.png")
+        c.screenshot(chromium, "clipboard-chromium.png")
+
+        def title():
+            return next(w["title"] for w in c.windows() if w["id"] == chromium)
+
+        def text(r):
+            return texts(r)[0] if not r.get("isError") else f"error: {texts(r)}"
+
+        # Copy in GTK, read it, and paste it in Chromium
+        c.call("left_click", window_id=gtk, coordinate=[200, 47])
+        c.call("type", window_id=gtk, text="from GTK ř")
+        c.call("key", window_id=gtk, text="ctrl+a")
+        c.call("key", window_id=gtk, text="ctrl+c")
+        r = c.call("get_clipboard")
+        check(
+            f"get_clipboard after copying in GTK ({text(r)})", text(r) == "from GTK ř"
+        )
+        c.call("left_click", window_id=chromium, coordinate=[150, 42])
+        c.call("key", window_id=chromium, text="ctrl+v")
+        check(
+            f"paste GTK's text in Chromium ({title()})",
+            title().endswith("entry=from GTK ř"),
+        )
+
+        r = c.call("set_clipboard", text="from the agent €")
+        check("set_clipboard", text(r) == "Put 16 characters on the clipboard.")
+        c.call("key", window_id=chromium, text="ctrl+a")
+        c.call("key", window_id=chromium, text="ctrl+v")
+        check(
+            f"paste in Chromium ({title()[-40:]})",
+            title().endswith("entry=from the agent €"),
+        )
+        c.call("left_click", window_id=gtk, coordinate=[200, 47])
+        c.call("key", window_id=gtk, text="ctrl+a")
+        c.call("key", window_id=gtk, text="ctrl+v")
+        check(
+            f"paste in GTK ({gtk_entry()})",
+            gtk_entry() == 'APP entry "from the agent €"',
+        )
+        r = c.call("get_clipboard")
+        check("get_clipboard after set_clipboard", text(r) == "from the agent €")
+
+        # A large text both ways, through Chromium
+        big = "".join(f"{i:07d} " for i in range(12_500))  # 100 kB
+        c.call("set_clipboard", text=big)
+        c.call("left_click", window_id=chromium, coordinate=[150, 42])
+        c.call("key", window_id=chromium, text="ctrl+a")
+        c.call("key", window_id=chromium, text="ctrl+v")
+        c.call("key", window_id=chromium, text="ctrl+a")
+        c.call("key", window_id=chromium, text="ctrl+c")
+        r = c.call("get_clipboard")
+        check(
+            f"100 kB through Chromium ({len(text(r))} characters)",
+            text(r) == big,
+        )
+
+
 def texts(result):
     return [b["text"] for b in result["content"] if b["type"] == "text"]
 
@@ -544,6 +616,7 @@ TESTS = {
     "windows": test_windows,
     "notes": test_notes,
     "batch": test_batch,
+    "clipboard": test_clipboard,
 }
 
 for name in sys.argv[1:] or TESTS:

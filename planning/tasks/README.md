@@ -11,14 +11,13 @@ cover the rest. Each task restates what it needs from the proposal.
 
 | Task | Depends on | Size |
 | --- | --- | --- |
-| [07 Clipboard](07-clipboard.md) | | M |
 | [08 Configurable output and screenshot limits](08-output-size-and-image-limits.md) | | M |
 | [09 Accessibility tree (spike)](09-accessibility-tree.md) | | L, research |
 
 The numbers are a suggested order. (Task 01, waiting for apps to settle after
 actions, task 02, the remaining input tools, task 03, `zoom`, task 04, window info
-and management, task 05, window and app events, and task 06, `run_actions` batches,
-are done.)
+and management, task 05, window and app events, task 06, `run_actions` batches,
+and task 07, the clipboard, are done.)
 
 Not planned:
 

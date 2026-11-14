@@ -6,7 +6,6 @@ has detailed instructions in [tasks/](tasks/README.md).
 
 ## Tasks
 
-7. [Clipboard](tasks/07-clipboard.md)
 8. [Configurable output and screenshot limits](tasks/08-output-size-and-image-limits.md)
 9. [Accessibility tree (spike)](tasks/09-accessibility-tree.md)
 
@@ -18,8 +17,8 @@ has detailed instructions in [tasks/](tasks/README.md).
 - Typing characters that aren't on the keyboard switches the client to a temporary
   keymap. Clients with `text-input-v3` could get the text through an input method
   instead.
-- Primary selection (select to copy, middle click to paste), after the clipboard
-  task.
+- Primary selection (select to copy, middle click to paste), with
+  `zwp_primary_selection`.
 
 ## MCP server
 

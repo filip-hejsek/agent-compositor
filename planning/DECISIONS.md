@@ -17,7 +17,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`, `spawn()`,
-  `app_exit()`, `app_window()`, `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `close_window()`, `resize_window()`, `refresh()`, and the input methods
+  `app_exit()`, `app_window()`, `set_clipboard()`, `request_clipboard()`, `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `close_window()`, `resize_window()`, `refresh()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `key()`, ...). Drivers (the
   MCP server, `examples/stdin.rs`) are built only on that API.
 
@@ -235,6 +235,22 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   titles. Notes that the result itself says are dropped: `start_app`'s window and
   exit, and `close_window`'s window. Rejected: MCP notifications
   (`notifications/message`), since hosts don't show them to the model.
+- One clipboard, shared by all windows, since there is one seat. Only the regular
+  clipboard (`wl_data_device`); the primary selection is in TODO.md.
+  `set_clipboard` makes the compositor own the selection, offered as
+  `text/plain;charset=utf-8`, `UTF8_STRING`, `text/plain`, `TEXT` and `STRING`
+  (X11-style names for Xwayland and some toolkits). `get_clipboard` returns the
+  stored text if the compositor owns the clipboard, and otherwise asks the owning
+  client for the best text type it offers (in that order, compared without case
+  and spaces), remembered from `SelectionHandler::new_selection`. Data goes through
+  pipes, written on a thread per transfer (set to blocking; a closed pipe is
+  ignored) and read in `spawn_blocking`, never on the compositor thread: the
+  client only writes once the request is flushed after the job, and a big text
+  must not block the compositor. Reading stops after 2 s (a tool error) or 1 MiB
+  (the result says it was cut, at a character boundary). Invalid UTF-8 is decoded
+  lossily and the result says so. An empty clipboard or one without text is a tool
+  error. The text is returned as its own text block, with any remarks in separate
+  blocks, so it is exact.
 - `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
   and have time to start drag and drop. Other actions send all their events at once.
 
