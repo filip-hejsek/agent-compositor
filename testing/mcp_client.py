@@ -93,6 +93,34 @@ class Client:
             print(f"{name} {arguments} -> {status}{' '.join(parts)[:500]}")
         return result
 
+    def call_all(self, *calls):
+        """Sends several (name, arguments) tool calls at once, so they run
+        concurrently, and returns their results in order."""
+        ids = []
+        for name, arguments in calls:
+            self.next_id += 1
+            ids.append(self.next_id)
+            params = {"name": name, "arguments": arguments}
+            self.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": self.next_id,
+                    "method": "tools/call",
+                    "params": params,
+                }
+            )
+        results = {}
+        while len(results) < len(ids):
+            line = self.process.stdout.readline()
+            if not line:
+                raise EOFError("the compositor exited")
+            message = json.loads(line)
+            if message.get("id") in ids:
+                if "error" in message:
+                    raise RuntimeError(f"{message['error']}")
+                results[message["id"]] = message["result"]
+        return [results[i] for i in ids]
+
     def start_app(self, program, *args):
         """Starts an app and returns its first window, once it has drawn."""
         result = self.call("start_app", program=program, args=list(args))

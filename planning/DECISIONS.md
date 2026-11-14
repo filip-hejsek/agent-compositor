@@ -16,8 +16,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   listening socket.
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
-- The compositor (`Tessera`) is a library with a small API: `command()`,
-  `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `close_window()`, `resize_window()`, `refresh()`, and the input methods
+- The compositor (`Tessera`) is a library with a small API: `command()`, `spawn()`,
+  `app_exit()`, `app_window()`, `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `close_window()`, `resize_window()`, `refresh()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `key()`, ...). Drivers (the
   MCP server, `examples/stdin.rs`) are built only on that API.
 
@@ -199,26 +199,61 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   since the window is usually gone afterwards.
 - When the compositor has stopped, every tool fails with a protocol error, since the
   agent can't do anything about it.
+- Every tool result, errors included, ends with notes about events since the
+  previous result, one line each, in a text block after the text and before the
+  first image and its caption: `New window: id=7 app_id="…" title="…" parent=3
+  pid=4242`, `Window 5 closed.`, `App exited: pid=4242 code=1` (or `signal=N`).
+  So the agent learns about windows and exits without polling `list_windows`, also
+  about those that happened while it was thinking, and each exactly once. The
+  driver's loop callback formats the events on the compositor thread (titles need
+  `window_info`) into a queue shared with the server (`Notes`); `call_tool` drains
+  it after the tool, so after settling, and a dialog opened by a click is reported
+  with that click. Concurrent calls: whichever finishes first gets the notes.
+  Protocol errors leave the queue for the next result. Title changes aren't
+  reported: they are frequent (terminals, page loads), and `list_windows` has
+  titles. Notes that the result itself says are dropped: `start_app`'s window and
+  exit, and `close_window`'s window. Rejected: MCP notifications
+  (`notifications/message`), since hosts don't show them to the model.
 - `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
   and have time to start drag and drop. Other actions send all their events at once.
 
 ## Apps
 
-- Started apps get `WAYLAND_DISPLAY` pointing at the compositor. Their stdin is
-  `/dev/null` and their stdout goes to the compositor's stderr, because the
-  compositor's stdin and stdout belong to the driver (the MCP connection).
-- A thread per app waits for it to exit, so it doesn't linger as a zombie.
-- `start_app` waits for the app: it polls every 20 ms, for up to 5 s, until a new
-  window has drawn, then settles it like an input tool (with up to 2 s instead of
-  1 s, since apps draw a few times while starting) and returns it, so the agent can
-  take a screenshot at once. It returns early if the process exits unsuccessfully.
-  The window is the first one created after the start, not one of the started
-  process: wrapper scripts and single-instance apps (a second Chromium hands its
-  window over to the first process and exits with 0) would break matching by PID.
-  For the same reason a successful exit doesn't end the wait. The result has `pid`,
-  `window` (null if none yet) and `exit` (null if still running). Measured: GTK test
-  app 0.3–0.5 s, Chromium 0.7–0.8 s, a handover 0.5 s. Apps started at the same time
-  can get each other's windows; acceptable for now, task 05 step 4 is to fix it.
+- Apps are started by `Tessera::spawn`, for every driver. They get
+  `WAYLAND_DISPLAY` pointing at the compositor. Their stdin is `/dev/null` and their
+  stdout goes to the compositor's stderr, because the compositor's stdin and stdout
+  belong to the driver (the MCP connection).
+- A thread per app waits for it to exit, so it doesn't linger as a zombie, and sends
+  the status over a calloop channel, which queues `Event::AppExited` and records it
+  for `Tessera::app_exit`.
+- Apps don't outlive the compositor: each runs in a process group of its own, which
+  gets `SIGTERM` when `Tessera` is dropped, and `PR_SET_PDEATHSIG` (`SIGTERM`) covers
+  the started process when the compositor is killed. The death signal fires when the
+  thread that spawned the app exits, so `spawn` must be called on the event loop's
+  thread. Checked with Chromium: its helper processes go away in both cases. Groups
+  are signalled even after their leader exited (its children may still run), at a
+  small risk of hitting a reused PID.
+- `start_app` waits for the app: it polls every 20 ms, for up to 5 s, until the
+  app's window (`Tessera::app_window`) has drawn, then settles it like an input tool
+  (with up to 2 s instead of 1 s, since apps draw a few times while starting) and
+  returns it, so the agent can take a screenshot at once. It returns early if the
+  process exits unsuccessfully; a successful exit doesn't end the wait, since the
+  app may have handed over to a running instance. The result has `pid`, `window`
+  (null if none yet) and `exit` (null if still running). Measured: GTK test app
+  0.3–0.5 s, Chromium 0.7–0.8 s, a handover 0.5 s.
+- An app's window is, of the windows created since it was started: the first one
+  activated with its xdg-activation token, or else the first one whose client is
+  the started process or a descendant (`/proc/<pid>/stat`, for wrapper scripts
+  without the token), or else the first one that isn't another started app's
+  window by these two rules. `spawn` creates the token and passes it as
+  `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`; a token activates one window and
+  expires after a minute. Measured: GTK 3 and Chromium activate their first window
+  with it; a second Chromium handing over to a running one doesn't pass it on, so
+  handovers take the last rule. The first rule alone was rejected, since apps
+  without xdg-activation support would get nothing; matching only by process, since
+  handovers would break. The smoke test starts a delayed GTK app and Chromium at
+  once, with and without the token, and each gets its own window. Activation
+  requests don't change anything else: every window is always activated.
 
 ## stdin driver
 

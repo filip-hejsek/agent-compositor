@@ -13,17 +13,13 @@
 use std::{
     fs::File,
     io::{BufRead, BufWriter},
-    os::{fd::AsFd, unix::process::ExitStatusExt},
-    process::{ExitStatus, Stdio},
+    os::unix::process::ExitStatusExt,
     thread,
 };
 
 use agent_compositor::{Event, Tessera, WindowId};
 use smithay::reexports::{
-    calloop::{
-        EventLoop,
-        channel::{self, Sender},
-    },
+    calloop::{EventLoop, channel},
     wayland_server::Display,
 };
 
@@ -47,22 +43,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Dropping the sender closes the channel
     });
 
-    let (exit_sender, exit_channel) = channel::channel::<(u32, ExitStatus)>();
-
-    let handle = event_loop.handle();
-    handle.insert_source(line_channel, move |event, _, state| match event {
-        channel::Event::Msg(line) => run_command(state, &line, &exit_sender),
-        channel::Event::Closed => state.loop_signal.stop(),
-    })?;
-    handle.insert_source(exit_channel, |event, _, _| {
-        if let channel::Event::Msg((pid, status)) = event {
-            match (status.code(), status.signal()) {
-                (Some(code), _) => println!("exited pid={pid} code={code}"),
-                (None, Some(signal)) => println!("exited pid={pid} signal={signal}"),
-                (None, None) => println!("exited pid={pid}"),
-            }
-        }
-    })?;
+    event_loop
+        .handle()
+        .insert_source(line_channel, move |event, _, state| match event {
+            channel::Event::Msg(line) => run_command(state, &line),
+            channel::Event::Closed => state.loop_signal.stop(),
+        })?;
 
     println!("ready display={:?}", state.socket_name);
 
@@ -86,13 +72,13 @@ fn init_logging() {
     }
 }
 
-fn run_command(state: &mut Tessera, line: &str, exit_sender: &Sender<(u32, ExitStatus)>) {
+fn run_command(state: &mut Tessera, line: &str) {
     let line = line.trim();
     let (command, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim_start();
     let result = match command {
         "" => Ok(()),
-        "start" => start(state, rest, exit_sender),
+        "start" => start(state, rest),
         "screenshot" => screenshot(state, rest),
         _ => Err(format!("unknown command {command:?}")),
     };
@@ -101,36 +87,18 @@ fn run_command(state: &mut Tessera, line: &str, exit_sender: &Sender<(u32, ExitS
     }
 }
 
-fn start(
-    state: &Tessera,
-    args: &str,
-    exit_sender: &Sender<(u32, ExitStatus)>,
-) -> Result<(), String> {
+fn start(state: &mut Tessera, args: &str) -> Result<(), String> {
     let mut args = args.split_whitespace();
     let program = args.next().ok_or("usage: start <program> [args...]")?;
 
-    // The program must not read our commands or write into our output
-    let stderr = std::io::stderr()
-        .as_fd()
-        .try_clone_to_owned()
-        .map_err(|err| err.to_string())?;
-    let mut child = state
-        .command(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(stderr)
-        .spawn()
+    // The program doesn't read our commands or write into our output: spawn gives it
+    // /dev/null as stdin and stderr as stdout
+    let mut command = state.command(program);
+    command.args(args);
+    let pid = state
+        .spawn(command)
         .map_err(|err| format!("cannot start {program:?}: {err}"))?;
-
-    let pid = child.id();
     println!("started pid={pid}");
-
-    let exit_sender = exit_sender.clone();
-    thread::spawn(move || {
-        if let Ok(status) = child.wait() {
-            let _ = exit_sender.send((pid, status));
-        }
-    });
     Ok(())
 }
 
@@ -177,5 +145,10 @@ fn print_event(state: &Tessera, event: Event) {
             println!("window-title id={id} title={:?}", title.unwrap_or_default());
         }
         Event::WindowDestroyed(id) => println!("window-destroyed id={id}"),
+        Event::AppExited { pid, status } => match (status.code(), status.signal()) {
+            (Some(code), _) => println!("exited pid={pid} code={code}"),
+            (None, Some(signal)) => println!("exited pid={pid} signal={signal}"),
+            (None, None) => println!("exited pid={pid}"),
+        },
     }
 }

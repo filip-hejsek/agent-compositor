@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fmt,
-    process::Command,
+    process::{Command, ExitStatus},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,7 +14,7 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::{
-            EventLoop, Interest, LoopSignal, Mode, PostAction,
+            EventLoop, Interest, LoopSignal, Mode, PostAction, channel,
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
@@ -32,6 +32,7 @@ use smithay::{
         shell::xdg::{XdgShellState, XdgToplevelSurfaceData},
         shm::ShmState,
         socket::ListeningSocketSource,
+        xdg_activation::XdgActivationState,
     },
 };
 
@@ -54,6 +55,8 @@ pub enum Event {
     WindowTitleChanged(WindowId),
     /// A window was destroyed (closed by the client, or the client quit).
     WindowDestroyed(WindowId),
+    /// An app started with [`Tessera::spawn`] exited.
+    AppExited { pid: u32, status: ExitStatus },
 }
 
 /// How often a window has drawn, counting commits on all its surfaces: the toplevel,
@@ -104,6 +107,8 @@ pub struct Tessera {
     pub(crate) seat_input: crate::input::SeatInput,
     /// Commits of each window, for waiting until it has redrawn.
     pub(crate) commits: HashMap<WindowId, Commits>,
+    /// Apps started with [`Tessera::spawn`].
+    pub(crate) apps: crate::apps::Apps,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -112,6 +117,7 @@ pub struct Tessera {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Tessera>,
     pub data_device_state: DataDeviceState,
+    pub activation_state: XdgActivationState,
     pub popups: PopupManager,
 
     pub seat: Seat<Self>,
@@ -137,6 +143,9 @@ impl Tessera {
 
         // Data device is responsible for clipboard and drag-and-drop
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+
+        // Started apps get activation tokens, to tell which windows are theirs
+        let activation_state = XdgActivationState::new::<Self>(&dh);
 
         // A seat is a group of keyboards, pointer and touch devices.
         // A seat typically has a pointer and maintains a keyboard focus and a pointer focus.
@@ -170,6 +179,17 @@ impl Tessera {
             })
             .expect("Failed to init the frame timer.");
 
+        // Threads waiting for started apps report their exits here
+        let (exit_sender, exit_channel) = channel::channel();
+        event_loop
+            .handle()
+            .insert_source(exit_channel, |event, _, state: &mut Self| {
+                if let channel::Event::Msg((pid, status)) = event {
+                    state.app_exited(pid, status);
+                }
+            })
+            .expect("Failed to init the exit channel.");
+
         Self {
             start_time,
             display_handle: dh,
@@ -184,6 +204,7 @@ impl Tessera {
             window_input: HashMap::new(),
             seat_input: Default::default(),
             commits: HashMap::new(),
+            apps: crate::apps::Apps::new(exit_sender),
 
             compositor_state,
             xdg_shell_state,
@@ -191,6 +212,7 @@ impl Tessera {
             output_manager_state,
             seat_state,
             data_device_state,
+            activation_state,
             popups,
             seat,
         }
@@ -225,7 +247,8 @@ impl Tessera {
         self.events.push(event);
     }
 
-    /// A command for starting `program` as a client of this compositor.
+    /// A command for starting `program` as a client of this compositor, with
+    /// [`Tessera::spawn`].
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command.env("WAYLAND_DISPLAY", &self.socket_name);
@@ -234,17 +257,8 @@ impl Tessera {
 
     /// The ID the next window will get. Windows created later have this ID or a
     /// higher one.
-    pub fn next_window_id(&self) -> WindowId {
+    pub(crate) fn next_window_id(&self) -> WindowId {
         WindowId(self.next_window_id)
-    }
-
-    /// The oldest window with an ID of at least `first` that has drawn something, so
-    /// it can be screenshotted.
-    pub fn first_drawn_window_since(&self, first: WindowId) -> Option<WindowId> {
-        self.windows
-            .iter()
-            .map(window_id)
-            .find(|&id| id.0 >= first.0 && self.has_content(id))
     }
 
     /// Wraps a new toplevel and gives it the next window ID.
@@ -321,12 +335,7 @@ impl Tessera {
             Some((data.title.clone(), data.app_id.clone()))
         })
         .unwrap_or_default();
-        let pid = self
-            .display_handle
-            .get_client(surface.id())
-            .ok()
-            .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .and_then(|credentials| u32::try_from(credentials.pid).ok());
+        let pid = self.client_pid(id);
         let parent = window.toplevel()?.parent().and_then(|parent| {
             self.windows
                 .iter()
@@ -343,6 +352,14 @@ impl Tessera {
             parent,
             has_popups,
         })
+    }
+
+    /// Process ID of the client that owns a window.
+    pub(crate) fn client_pid(&self, id: WindowId) -> Option<u32> {
+        let surface = self.window(id)?.toplevel()?.wl_surface().clone();
+        let client = self.display_handle.get_client(surface.id()).ok()?;
+        let credentials = client.get_credentials(&self.display_handle).ok()?;
+        u32::try_from(credentials.pid).ok()
     }
 
     fn init_wayland_listener(

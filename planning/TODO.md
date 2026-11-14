@@ -6,8 +6,6 @@ has detailed instructions in [tasks/](tasks/README.md).
 
 ## Tasks
 
-5. [Report window and app events](tasks/05-window-and-app-events.md) in tool
-   results, including app exits; one spawn helper
 6. [`run_actions` batches](tasks/06-run-actions.md)
 7. [Clipboard](tasks/07-clipboard.md)
 8. [Configurable output and screenshot limits](tasks/08-output-size-and-image-limits.md)

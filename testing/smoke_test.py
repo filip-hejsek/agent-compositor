@@ -2,7 +2,7 @@
 
 Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
 
-    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows]...
+    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes]...
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
@@ -148,8 +148,9 @@ def test_chromium():
         r = c.call("key", window_id=other, text="ctrl+w", screenshot=True)
         check(
             "no screenshot of a closed window",
-            not r.get("isError") and "No screenshot" in r["content"][-1]["text"],
+            not r.get("isError") and "No screenshot" in r["content"][1]["text"],
         )
+        check("closed window is reported", texts(r)[-1] == f"Window {other} closed.")
 
         def title():
             return next(w["title"] for w in c.windows() if w["id"] == wid)
@@ -211,6 +212,17 @@ def test_chromium():
             r.get("isError") and "resized" in r["content"][0]["text"],
         )
 
+        # Closing the last window quits Chromium
+        r = c.call("key", window_id=wid, text="ctrl+w")
+        notes = texts(r)[-1].splitlines()
+        if len(notes) < 2:
+            notes += texts(c.call("wait", duration=1))[-1].splitlines()
+        check(
+            f"last window closed and app exit ({notes})",
+            notes
+            == [f"Window {wid} closed.", f"App exited: pid={window['pid']} code=0"],
+        )
+
 
 def test_start_app():
     with Client(log="start_app.log") as c:
@@ -225,11 +237,36 @@ def test_start_app():
         r = c.call("wait", duration=0)
         check("wait without a duration is an error", r.get("isError"))
 
+        # Each gets its own window, although Chromium's window opens first
+        delayed = ["sh", "-c", "sleep 0.3; exec ./gtk-test-app"]
+        # Without the activation token, the process tree tells the windows apart
+        no_token = ["env", "-u", "XDG_ACTIVATION_TOKEN", "-u", "DESKTOP_STARTUP_ID"]
+        for label, command in [
+            ("token", delayed),
+            ("process tree", no_token + delayed),
+        ]:
+            gtk, chromium = c.call_all(
+                ("start_app", {"program": command[0], "args": command[1:]}),
+                ("start_app", {"program": "./chromium.sh"}),
+            )
+            gtk = gtk["structuredContent"]["window"]
+            chromium = chromium["structuredContent"]["window"]
+            check(
+                f"concurrent start_app by {label}",
+                gtk["app_id"] == "gtk-test-app"
+                and chromium["app_id"].startswith("chrome-"),
+            )
+            for window in (gtk, chromium):
+                c.call("close_window", window_id=window["id"])
+            c.call("wait", duration=1)
+
 
 def test_preview():
     with Client(log="preview.log") as c:
         r = c.call("preview_windows")
-        check("preview with no windows", r["content"][0]["text"] == "No windows are open")
+        check(
+            "preview with no windows", r["content"][0]["text"] == "No windows are open"
+        )
         gtk = c.start_app("./gtk-test-app")["id"]
         chromium = c.start_app("./chromium.sh")["id"]
         r = c.call("preview_windows")
@@ -322,7 +359,9 @@ def test_windows():
         c.screenshot(chromium, "windows-chromium-popup.png")
         c.call("key", window_id=chromium, text="Escape")
         check("popup closed", info(chromium)["size"] == [500, 60])
-        r = c.call("resize_window", window_id=chromium, size=[600, 400], screenshot=True)
+        r = c.call(
+            "resize_window", window_id=chromium, size=[600, 400], screenshot=True
+        )
         check(
             "resize_window with a screenshot",
             r["content"][1]["text"] == f"Window {chromium}, 600×400 pixels."
@@ -332,10 +371,67 @@ def test_windows():
         r = c.call("left_click", window_id=chromium, coordinate=[150, 42])
         check("click after resize_window's screenshot", not r.get("isError"))
         r = c.call("resize_window", window_id=chromium, size=[5000, 400])
-        check("resize_window clamps", "1280×400 pixels (clamped" in r["content"][0]["text"])
+        check(
+            "resize_window clamps",
+            "1280×400 pixels (clamped" in r["content"][0]["text"],
+        )
         check("clamped size", info(chromium)["size"] == [1280, 400])
         c.call("close_window", window_id=chromium)
         check("close_window on Chromium", info(chromium) is None)
+
+
+def texts(result):
+    return [b["text"] for b in result["content"] if b["type"] == "text"]
+
+
+def test_notes():
+    with Client(log="notes.log") as c:
+        r = c.call("start_app", program="sh", args=["-c", "sleep 6; exit 1"])
+        pid = r["structuredContent"]["pid"]
+        check("no window, no exit yet", r["structuredContent"]["exit"] is None)
+        r = c.call("wait", duration=1.5)
+        check(
+            "later exit is reported",
+            texts(r) == ["OK", f"App exited: pid={pid} code=1"],
+        )
+        r = c.call("wait", duration=0.1)
+        check("notes are reported once", texts(r) == ["OK"])
+
+        r = c.call("start_app", program="./gtk-test-app")
+        check("no note about start_app's own window", len(r["content"]) == 1)
+        gtk = r["structuredContent"]["window"]["id"]
+        c.call("screenshot", window_id=gtk)
+        c.call("left_click", window_id=gtk, coordinate=[20, 13])
+        c.call("key", window_id=gtk, text="Down", repeat=4)
+        r = c.call("key", window_id=gtk, text="Return", screenshot=True)
+        dialogs = [w for w in c.windows() if w["title"] == "Test dialog"]
+        dialog = dialogs[0]["id"] if dialogs else None
+        gtk_pid = dialogs[0]["pid"] if dialogs else None
+        note = (
+            f'New window: id={dialog} app_id="gtk-test-app" title="Test dialog" '
+            f"parent={gtk} pid={gtk_pid}"
+        )
+        types = [b["type"] for b in r["content"]]
+        check(
+            "new dialog is reported with the action, before the screenshot",
+            texts(r)[:2] == ["OK", note] and types == ["text"] * 3 + ["image"],
+        )
+        r = c.call("close_window", window_id=dialog)
+        check(
+            "close_window doesn't repeat itself",
+            texts(r) == [f"Window {dialog} closed."],
+        )
+        c.call("left_click", window_id=gtk, coordinate=[20, 13])
+        c.call("key", window_id=gtk, text="Down", repeat=4)
+        c.call("key", window_id=gtk, text="Return")
+        dialog = c.wait_for_window(lambda w: w["title"] == "Test dialog", timeout=5)
+        r = c.call("key", window_id=dialog["id"], text="Escape")
+        check(
+            "closed dialog is reported",
+            texts(r) == ["OK", f"Window {dialog['id']} closed."],
+        )
+        r = c.call("list_windows")
+        check("list_windows has no notes", len(r["content"]) == 1)
 
 
 TESTS = {
@@ -344,6 +440,7 @@ TESTS = {
     "chromium": test_chromium,
     "preview": test_preview,
     "windows": test_windows,
+    "notes": test_notes,
 }
 
 for name in sys.argv[1:] or TESTS:

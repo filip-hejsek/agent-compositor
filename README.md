@@ -50,7 +50,7 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 
 | Tool | Effect |
 | --- | --- |
-| `start_app` | Starts a program (`program`, optional `args`) in the compositor and returns its PID. |
+| `start_app` | Starts a program (`program`, optional `args`) in the compositor and returns its PID and first window, once it has drawn. |
 | `list_windows` | Lists open windows with their ID, title, app ID, PID, screenshot size, parent window (for dialogs) and whether a popup is open. |
 | `screenshot` | Returns a PNG of a window (`window_id`), including its popups, after a line with its size. |
 | `close_window` | Asks a window to close; the app may ask first or ignore it. |
@@ -74,9 +74,20 @@ action has settled, saving a separate `screenshot` call. Coordinates are `[x, y]
 window's latest screenshot, so a window needs a screenshot before its first click, and
 a new one if it was resized since.
 
+Every result ends with notes about what happened since the previous one, such as
+a dialog opened by a click or an app that crashed:
+
+```
+New window: id=7 app_id="org.gnome.Nautilus" title="Open File" parent=3 pid=4242
+Window 5 closed.
+App exited: pid=4242 code=1
+```
+
 `XDG_RUNTIME_DIR` must be set, because the Wayland socket is created there.
-Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it. Their stdin
-is `/dev/null` and their stdout goes to the compositor's stderr.
+Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it and an
+xdg-activation token, which tells their windows apart from other apps'. Their stdin
+is `/dev/null` and their stdout goes to the compositor's stderr. They are stopped
+(`SIGTERM`) when the compositor exits.
 
 Logs go to stderr. Set `RUST_LOG` (for example `RUST_LOG=debug`) to control them.
 

@@ -4,12 +4,16 @@
 //! runs the loop, and after each batch of events calls [`Tessera::refresh`] and reads
 //! [`Tessera::take_events`].
 //!
+//! Apps are started with [`Tessera::spawn`], which reports their exits as events and
+//! lets [`Tessera::app_window`] find their windows.
+//!
 //! Input goes to one window at a time: [`Tessera::focus_window`] gives it keyboard
 //! focus and [`Tessera::pointer_move`] puts the pointer in it, at a position in the
 //! window's last screenshot. Buttons, scrolling and keys then go wherever the focus is.
 
 #![allow(irrefutable_let_patterns)]
 
+mod apps;
 mod handlers;
 mod input;
 mod manage;

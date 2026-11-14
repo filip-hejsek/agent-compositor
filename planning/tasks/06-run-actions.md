@@ -7,8 +7,9 @@ ending with a screenshot. MCP has no batching semantics: when Claude makes sever
 tool calls in one turn, the host decides how to run them (possibly concurrently, and
 without stopping after a failure). So ordered batches have to be a tool.
 
-Depends on task 05 (events during the batch). Input tools already wait for the
-window to settle (`Server::settle`, see DECISIONS.md).
+Input tools already wait for the window to settle (`Server::settle`), and every tool
+result gets notes about events since the last one (`Notes` in `src/mcp/mod.rs`), so
+the batch's result gets them too (see DECISIONS.md).
 
 ## Spec
 
@@ -46,7 +47,7 @@ Result: one text block, then the screenshot (if any):
 2. type (window 3): OK
 3. key (window 3): ERROR: no window with ID 3
 4. key (window 3): Not executed: an earlier action in this batch failed.
-New window: id=7 ...            <- event notes from task 05
+New window: id=7 ...            <- event notes (Notes::attach)
 ```
 
 The "Not executed" wording mirrors the computer use tool's halt text (`Not executed:

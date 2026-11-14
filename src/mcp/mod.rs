@@ -8,8 +8,9 @@
 use std::{
     error::Error,
     io::Cursor,
-    os::{fd::AsFd, unix::process::ExitStatusExt},
-    process::{ExitStatus, Stdio},
+    os::unix::process::ExitStatusExt,
+    process::ExitStatus,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -17,8 +18,13 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use rmcp::{
     ErrorData as McpError, Json, ServerHandler, ServiceExt,
+    handler::server::tool::ToolCallContext,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        ServerCapabilities, ServerConfig,
+    },
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
 use schemars::JsonSchema;
@@ -56,7 +62,8 @@ screenshot in the same call. The window you act on gets keyboard \
 focus, and keys go to whatever has focus inside it. Keyboard shortcuts are often \
 more reliable than the mouse, for example for dropdowns and scrolling. Use zoom \
 to read small text. To see what many windows show at once, for example after an \
-app opened several, use preview_windows.";
+app opened several, use preview_windows. Results end with notes about windows \
+that opened or closed and apps that exited since the previous result.";
 
 /// Steps of the pointer between the ends of a drag, and the time between them.
 const DRAG_STEPS: u32 = 10;
@@ -100,6 +107,7 @@ pub fn run_stdio() -> Result<(), Box<dyn Error>> {
     let mut state = Tessera::new(&mut event_loop, display);
     tracing::info!("listening on {:?}", state.socket_name);
 
+    let notes = Notes::default();
     let (job_sender, job_channel) = channel::channel::<Job>();
     event_loop
         .handle()
@@ -109,15 +117,14 @@ pub fn run_stdio() -> Result<(), Box<dyn Error>> {
             channel::Event::Closed => state.loop_signal.stop(),
         })?;
 
-    let server_thread = thread::Builder::new()
-        .name("mcp".into())
-        .spawn(move || serve_stdio(job_sender))?;
+    let server_thread = thread::Builder::new().name("mcp".into()).spawn({
+        let notes = notes.clone();
+        move || serve_stdio(job_sender, notes)
+    })?;
 
     event_loop.run(None, &mut state, |state| {
         state.refresh();
-        for event in state.take_events() {
-            log_event(state, event);
-        }
+        notes.queue(state);
     })?;
 
     match server_thread.join() {
@@ -126,12 +133,12 @@ pub fn run_stdio() -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn serve_stdio(job_sender: Sender<Job>) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn serve_stdio(job_sender: Sender<Job>, notes: Notes) -> Result<(), Box<dyn Error + Send + Sync>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let server = Server::new(job_sender)
+        let server = Server::new(job_sender, notes)
             .serve(rmcp::transport::stdio_pipes())
             .await?;
         server.waiting().await?;
@@ -139,8 +146,58 @@ fn serve_stdio(job_sender: Sender<Job>) -> Result<(), Box<dyn Error + Send + Syn
     })
 }
 
-fn log_event(state: &Tessera, event: Event) {
-    match event {
+/// Notes about compositor events for the agent, waiting for the next tool result.
+#[derive(Clone, Default)]
+struct Notes(Arc<Mutex<Vec<Note>>>);
+
+struct Note {
+    event: Event,
+    text: String,
+}
+
+impl Notes {
+    /// Takes the compositor's events, logs them and queues notes about them. Runs on
+    /// the compositor thread after every batch of events, and in jobs that need the
+    /// notes up to date.
+    fn queue(&self, state: &mut Tessera) {
+        let events = state.take_events();
+        if events.is_empty() {
+            return;
+        }
+        let mut notes = self.0.lock().unwrap();
+        for event in events {
+            log_event(state, &event);
+            if let Some(text) = describe_event(state, &event) {
+                notes.push(Note { event, text });
+            }
+        }
+    }
+
+    /// Drops the notes about events that a tool result already tells about.
+    fn forget(&self, mut f: impl FnMut(&Event) -> bool) {
+        self.0.lock().unwrap().retain(|note| !f(&note.event));
+    }
+
+    /// Adds the queued notes to a tool result, as one text block, and empties the
+    /// queue. They go after the text, but before the first image and its caption.
+    fn attach(&self, result: &mut CallToolResult) {
+        let notes = std::mem::take(&mut *self.0.lock().unwrap());
+        if notes.is_empty() {
+            return;
+        }
+        let lines: Vec<String> = notes.into_iter().map(|note| note.text).collect();
+        let content = &mut result.content;
+        let index = match content.iter().position(|block| block.as_image().is_some()) {
+            Some(i) if i > 0 && content[i - 1].as_text().is_some() => i - 1,
+            Some(i) => i,
+            None => content.len(),
+        };
+        content.insert(index, ContentBlock::text(lines.join("\n")));
+    }
+}
+
+fn log_event(state: &Tessera, event: &Event) {
+    match *event {
         Event::WindowCreated(id) => {
             let info = state.window_info(id);
             let title = info.as_ref().and_then(|info| info.title.as_deref());
@@ -152,12 +209,51 @@ fn log_event(state: &Tessera, event: Event) {
             tracing::debug!(%id, ?title, "window title changed");
         }
         Event::WindowDestroyed(id) => tracing::info!(%id, "window destroyed"),
+        // Logged by the compositor
+        Event::AppExited { .. } => {}
+    }
+}
+
+/// A line for the agent about an event, or `None` for events it doesn't need to
+/// hear about: title changes are frequent, and list_windows has the titles.
+fn describe_event(state: &Tessera, event: &Event) -> Option<String> {
+    match *event {
+        Event::WindowCreated(id) => {
+            let mut line = format!("New window: id={id}");
+            if let Some(info) = state.window_info(id) {
+                if let Some(app_id) = info.app_id {
+                    line += &format!(" app_id={app_id:?}");
+                }
+                if let Some(title) = info.title {
+                    line += &format!(" title={title:?}");
+                }
+                if let Some(parent) = info.parent {
+                    line += &format!(" parent={parent}");
+                }
+                if let Some(pid) = info.pid {
+                    line += &format!(" pid={pid}");
+                }
+            }
+            Some(line)
+        }
+        Event::WindowTitleChanged(_) => None,
+        Event::WindowDestroyed(id) => Some(format!("Window {id} closed.")),
+        Event::AppExited { pid, status } => {
+            let mut line = format!("App exited: pid={pid}");
+            if let Some(code) = status.code() {
+                line += &format!(" code={code}");
+            } else if let Some(signal) = status.signal() {
+                line += &format!(" signal={signal}");
+            }
+            Some(line)
+        }
     }
 }
 
 #[derive(Clone)]
 struct Server {
     jobs: Sender<Job>,
+    notes: Notes,
     tool_router: ToolRouter<Self>,
 }
 
@@ -177,9 +273,9 @@ struct StartAppParams {
 struct StartAppResult {
     /// Process ID of the started program.
     pid: u32,
-    /// The first window that opened after the program started, once it has drawn,
-    /// or null if none did within 5 s. It isn't matched by process, so a program that
-    /// hands over to a running instance of the app still gets its window.
+    /// The program's first window, once it has drawn, or null if none did within 5 s.
+    /// A program that hands over to a running instance of the app gets the window
+    /// that instance opens.
     window: Option<WindowEntry>,
     /// How the program exited, if it did while start_app waited. A program that
     /// fails exits before opening a window.
@@ -393,12 +489,16 @@ struct KeyParams {
 
 #[tool_router]
 impl Server {
-    fn new(jobs: Sender<Job>) -> Self {
+    fn new(jobs: Sender<Job>, notes: Notes) -> Self {
         let mut tool_router = Self::tool_router();
         for route in tool_router.map.values_mut() {
             schema::tidy_tool(&mut route.attr);
         }
-        Self { jobs, tool_router }
+        Self {
+            jobs,
+            notes,
+            tool_router,
+        }
     }
 
     /// Runs `f` on the compositor thread and returns its result.
@@ -581,57 +681,64 @@ impl Server {
     }
 
     async fn start_and_wait(&self, params: StartAppParams) -> Result<StartAppResult, StartError> {
-        let (exit_sender, mut exit) = oneshot::channel();
-        let (pid, first) = self
+        let pid = self
             .run(move |state| {
-                // Read before starting, so the app's windows come after it
-                let first = state.next_window_id();
-                start_app(state, &params.program, &params.args, exit_sender).map(|pid| (pid, first))
+                let mut command = state.command(&params.program);
+                command.args(&params.args);
+                let pid = state
+                    .spawn(command)
+                    .map_err(|err| format!("cannot start {:?}: {err}", params.program))?;
+                tracing::info!(pid, program = params.program, "started");
+                Ok::<_, String>(pid)
             })
             .await??;
 
-        // Wait for any new window rather than one of this process: wrapper scripts
-        // and apps that hand over to a running instance open it from another one
         let start = Instant::now();
-        let mut status = None;
         let window = loop {
             tokio::time::sleep(START_POLL).await;
-            let window = self
+            let (window, status) = self
                 .run(move |state| {
-                    let id = state.first_drawn_window_since(first)?;
-                    Some((id, state.commits(id)))
+                    let window = state.app_window(pid).map(|id| (id, state.commits(id)));
+                    (window, state.app_exit(pid))
                 })
                 .await?;
             if window.is_some() {
                 break window;
             }
-            if status.is_none() {
-                status = exit.try_recv().ok();
-            }
             // A program that exits successfully may have handed over to another process
-            if status.is_some_and(|status: ExitStatus| !status.success())
-                || start.elapsed() >= START_TIMEOUT
-            {
+            if status.is_some_and(|status| !status.success()) || start.elapsed() >= START_TIMEOUT {
                 break None;
             }
         };
 
-        let window = match window {
-            Some((id, commits)) => {
-                // Count the first frame as the reaction to wait for, so the wait ends
-                // once the window has been idle since its latest one
-                let before = commits.map(|commits| Commits {
-                    count: commits.count.saturating_sub(1),
-                    ..commits
+        let window = window.map(|(id, commits)| {
+            // Count the first frame as the reaction to wait for, so the wait ends
+            // once the window has been idle since its latest one
+            let before = commits.map(|commits| Commits {
+                count: commits.count.saturating_sub(1),
+                ..commits
+            });
+            (id, before)
+        });
+        if let Some((id, before)) = window {
+            self.settle_within(id, before, START_SETTLE_MAX).await?;
+        }
+        let window = window.map(|(id, _)| id);
+        let notes = self.notes.clone();
+        let (info, status) = self
+            .run(move |state| {
+                // The result tells about the window and the exit, so the notes needn't
+                notes.queue(state);
+                let status = state.app_exit(pid);
+                notes.forget(|event| match *event {
+                    Event::WindowCreated(id) => Some(id) == window,
+                    Event::AppExited { pid: exited, .. } => exited == pid && status.is_some(),
+                    _ => false,
                 });
-                self.settle_within(id, before, START_SETTLE_MAX).await?;
-                self.run(move |state| state.window_info(id))
-                    .await?
-                    .map(window_entry)
-            }
-            None => None,
-        };
-        let status = status.or_else(|| exit.try_recv().ok());
+                (window.and_then(|id| state.window_info(id)), status)
+            })
+            .await?;
+        let window = info.map(window_entry);
         tracing::info!(pid, window = ?window.as_ref().map(|w| w.id), ?status, elapsed_ms = start.elapsed().as_millis(), "app started");
         Ok(StartAppResult {
             pid,
@@ -767,7 +874,18 @@ impl Server {
             return Ok(tool_error(err.to_string()));
         }
         self.settle(id, commits).await?;
-        let closed = self.run(move |state| state.window(id).is_none()).await?;
+        let notes = self.notes.clone();
+        let closed = self
+            .run(move |state| {
+                notes.queue(state);
+                let closed = state.window(id).is_none();
+                if closed {
+                    // The result says so
+                    notes.forget(|event| *event == Event::WindowDestroyed(id));
+                }
+                closed
+            })
+            .await?;
         let text = if closed {
             format!("Window {id} closed.")
         } else {
@@ -1136,6 +1254,20 @@ impl Server {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
+    /// Runs a tool, and adds the notes about events since the last result.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<rmcp::RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let context = ToolCallContext::new(self, request, context);
+        let mut response = self.tool_router.call(context).await?;
+        if let CallToolResponse::Complete(result) = &mut response {
+            self.notes.attach(result);
+        }
+        Ok(response)
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(
@@ -1187,38 +1319,6 @@ fn describe_window(info: &crate::WindowInfo) -> String {
         line += &format!(" (app ID {app_id})");
     }
     line
-}
-
-/// Starts a program, and sends its exit status to `exited` when it exits.
-fn start_app(
-    state: &Tessera,
-    program: &str,
-    args: &[String],
-    exited: oneshot::Sender<ExitStatus>,
-) -> Result<u32, String> {
-    // stdout belongs to the MCP connection
-    let stderr = std::io::stderr()
-        .as_fd()
-        .try_clone_to_owned()
-        .map_err(|err| err.to_string())?;
-    let mut child = state
-        .command(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(stderr)
-        .spawn()
-        .map_err(|err| format!("cannot start {program:?}: {err}"))?;
-    let pid = child.id();
-    tracing::info!(pid, program, "started");
-
-    // Reap the child so it doesn't linger as a zombie
-    thread::spawn(move || {
-        if let Ok(status) = child.wait() {
-            tracing::info!(pid, %status, "exited");
-            let _ = exited.send(status);
-        }
-    });
-    Ok(pid)
 }
 
 /// A duration in seconds for `hold_key` or `wait`, if it is in range.
