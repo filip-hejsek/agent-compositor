@@ -8,7 +8,7 @@ use smithay::{
         },
     },
     desktop::{PopupManager, Window},
-    utils::{Logical, Rectangle, Transform},
+    utils::{Logical, Physical, Rectangle, Size, Transform},
 };
 
 use crate::{Tessera, WindowId, render::render_window};
@@ -60,12 +60,32 @@ impl Tessera {
     /// Whether a window has drawn something, so [`Tessera::screenshot`] won't fail
     /// with [`ScreenshotError::Empty`].
     pub fn has_content(&self, id: WindowId) -> bool {
-        self.window(id).is_some_and(|window| {
-            !window.bbox().is_empty()
-                && screenshot_bounds(window)
-                    .intersection(crate::output::logical_rect(&self.output))
-                    .is_some_and(|bounds| !bounds.is_empty())
-        })
+        self.window(id)
+            .is_some_and(|window| self.clipped_screenshot_bounds(window).is_some())
+    }
+
+    /// The size a screenshot of a window would have now, in pixels, or `None` if
+    /// there is no such window or it has no content yet.
+    pub fn screenshot_size(&self, id: WindowId) -> Option<Size<i32, Physical>> {
+        let bounds = self.clipped_screenshot_bounds(self.window(id)?)?;
+        Some(self.to_pixels(bounds.size))
+    }
+
+    /// What a screenshot of a window covers: [`screenshot_bounds`] clipped to the
+    /// output, or `None` if that is empty or the window has no content yet.
+    fn clipped_screenshot_bounds(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        if window.bbox().is_empty() {
+            return None;
+        }
+        screenshot_bounds(window)
+            .intersection(crate::output::logical_rect(&self.output))
+            .filter(|bounds| !bounds.is_empty())
+    }
+
+    /// A logical size in pixels, at the output's scale.
+    fn to_pixels(&self, size: Size<i32, Logical>) -> Size<i32, Physical> {
+        let scale = self.output.current_scale().fractional_scale();
+        size.to_f64().to_physical(scale).to_i32_round()
     }
 
     /// Renders a window, together with its subsurfaces and popups.
@@ -93,17 +113,15 @@ impl Tessera {
             .ok_or(ScreenshotError::NoSuchWindow)?
             .clone();
 
-        let bounds =
-            screenshot_bounds(&window).intersection(crate::output::logical_rect(&self.output));
-        let Some(bounds) = bounds.filter(|b| !b.is_empty()) else {
-            return Err(ScreenshotError::Empty);
-        };
+        let bounds = self
+            .clipped_screenshot_bounds(&window)
+            .ok_or(ScreenshotError::Empty)?;
         // Popups are kept inside the output, which starts at the window geometry's corner,
         // so nothing is ever to the left of or above the geometry
         debug_assert_eq!(bounds.loc, (0, 0).into());
 
         let scale = self.output.current_scale().fractional_scale();
-        let size = bounds.size.to_f64().to_physical(scale).to_i32_round();
+        let size = self.to_pixels(bounds.size);
         let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
 
         let renderer = match &mut self.renderer {

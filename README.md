@@ -51,8 +51,10 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | Tool | Effect |
 | --- | --- |
 | `start_app` | Starts a program (`program`, optional `args`) in the compositor and returns its PID. |
-| `list_windows` | Lists open windows with their ID, title, app ID and PID. |
-| `screenshot` | Returns a PNG of a window (`window_id`), including its popups. |
+| `list_windows` | Lists open windows with their ID, title, app ID, PID, screenshot size, parent window (for dialogs) and whether a popup is open. |
+| `screenshot` | Returns a PNG of a window (`window_id`), including its popups, after a line with its size. |
+| `close_window` | Asks a window to close; the app may ask first or ignore it. |
+| `resize_window` | Asks a window to change to `size` (`[width, height]` in screenshot pixels, at most the output). |
 | `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click` | Clicks at `coordinate`, or where the pointer last was in the window. `text` holds modifier keys, such as `ctrl+shift`. |
 | `left_click_drag` | Drags with the left button from `start_coordinate` to `coordinate`. |
 | `mouse_move` | Moves the pointer to `coordinate`. |

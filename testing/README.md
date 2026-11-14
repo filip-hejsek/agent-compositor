@@ -7,9 +7,10 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
 - `mcp_client.py`: a minimal MCP client over stdio (`Client.call`, `start_app`,
   `windows`, `wait_for_window`, `screenshot`, and `save_image` for images in any result). Apps started with `start_app` run in this
   directory.
-- `smoke_test.py`: checks `start_app`, `zoom`, `preview_windows` and the input tools against both test apps. Run it after any
+- `smoke_test.py`: checks `start_app`, `zoom`, `preview_windows`, the window tools and the input tools against both test apps. Run it after any
   change to input or rendering.
-- `gtk-test-app.c`: a GTK 3 window (menu bar, entry, button, scrolled list) that
+- `gtk-test-app.c`: a GTK 3 window (menu bar whose File → Dialog opens a dialog,
+  entry, button, scrolled list) that
   prints what it receives as `APP ...` lines into the compositor log.
 - `test-page.html`, opened by `chromium.sh`: a Chromium app window (entry, button,
   `<select>`, scrolled list, a button that changes the page after 150 ms and one
@@ -22,7 +23,7 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
 cargo build
 cc -o testing/gtk-test-app testing/gtk-test-app.c $(pkg-config --cflags --libs gtk+-3.0)
 export XDG_RUNTIME_DIR=$(mktemp -d /tmp/xdg.XXXX)
-python3 testing/smoke_test.py      # or: smoke_test.py start_app / gtk / chromium
+python3 testing/smoke_test.py      # or: smoke_test.py start_app / gtk / chromium / ...
 ```
 
 Logs and screenshots are written to the current directory, so run it from a scratch

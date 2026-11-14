@@ -6,9 +6,6 @@ has detailed instructions in [tasks/](tasks/README.md).
 
 ## Tasks
 
-4. [Window info and management](tasks/04-window-info-and-management.md): more
-   `list_windows` fields, `close_window`, `resize_window`, PID types, stopped
-   compositor errors
 5. [Report window and app events](tasks/05-window-and-app-events.md) in tool
    results, including app exits; one spawn helper
 6. [`run_actions` batches](tasks/06-run-actions.md)
@@ -30,3 +27,6 @@ has detailed instructions in [tasks/](tasks/README.md).
 ## MCP server
 
 - Open question: an HTTP transport, in addition to stdio.
+- Open question: should new windows start at the output size (configured
+  maximized-like)? Today apps pick their own size, usually small, which works;
+  `resize_window` enlarges one when needed.

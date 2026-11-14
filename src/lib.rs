@@ -12,6 +12,7 @@
 
 mod handlers;
 mod input;
+mod manage;
 
 pub mod mcp;
 
@@ -24,6 +25,7 @@ mod state;
 mod zoom;
 
 pub use input::{InputError, MouseButton};
+pub use manage::WindowError;
 pub use preview::{PREVIEW_SIZE, Preview};
 pub use screenshot::{Screenshot, ScreenshotError};
 pub use state::{ClientState, Commits, Event, Tessera, WindowId, WindowInfo};

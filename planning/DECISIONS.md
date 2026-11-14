@@ -17,7 +17,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`,
-  `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `refresh()`, and the input methods
+  `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `close_window()`, `resize_window()`, `refresh()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `key()`, ...). Drivers (the
   MCP server, `examples/stdin.rs`) are built only on that API.
 
@@ -179,6 +179,25 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (`MAX_PREVIEWS`) get images per call, since every image counts against the host's
   limits on images per conversation; the rest are listed by ID. `window_ids` picks
   windows, by default all. Like `zoom`, a preview doesn't record a screenshot frame.
+- `list_windows` gives each window's `size` (what a screenshot would be now:
+  `Tessera::screenshot_size`, computed without rendering, null before the window
+  has drawn), `parent` (the toplevel's `xdg_toplevel.set_parent`, which dialogs
+  set) and `has_popups`. PIDs are `u32` everywhere.
+- `screenshot` results, including those of `screenshot: true`, start with a text
+  line `Window 3, 668×458 pixels.`, before the image, as the computer use tool
+  advises. The toplevel's offset in the image isn't reported: it is always (0, 0).
+- `close_window` sends `xdg_toplevel.close`, like a close button; it never kills the
+  process. It waits for the window to settle and then says whether the window is
+  gone (`Window 3 closed.`) or still open, since the app may ask first in a dialog
+  or ignore the request.
+- `resize_window` takes `size` in screenshot pixels, converted to logical with the
+  output scale and clamped to the output (anything larger would be clipped from
+  screenshots); below 1 is an error. It sends a configure with that size and
+  settles. The app may pick another size; the result says what was requested
+  (and if it was clamped), and the stale-screenshot check makes the agent take a
+  new screenshot. No `screenshot` parameter, unlike the input tools.
+- When the compositor has stopped, every tool fails with a protocol error, since the
+  agent can't do anything about it.
 - `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
   and have time to start drag and drop. Other actions send all their events at once.
 

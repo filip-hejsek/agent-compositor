@@ -24,6 +24,7 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
+    utils::{Physical, Size},
     wayland::{
         compositor::{CompositorClientState, CompositorState, get_parent, with_states},
         output::OutputManagerState,
@@ -72,7 +73,14 @@ pub struct WindowInfo {
     pub title: Option<String>,
     pub app_id: Option<String>,
     /// Process ID of the client that owns the window.
-    pub pid: Option<i32>,
+    pub pid: Option<u32>,
+    /// The size a screenshot would have now ([`Tessera::screenshot_size`]), or
+    /// `None` if the window has no content yet.
+    pub size: Option<Size<i32, Physical>>,
+    /// The window this one is a dialog of, if it set one.
+    pub parent: Option<WindowId>,
+    /// Whether a popup, such as a menu, is open in the window.
+    pub has_popups: bool,
 }
 
 pub struct Tessera {
@@ -318,12 +326,22 @@ impl Tessera {
             .get_client(surface.id())
             .ok()
             .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .map(|credentials| credentials.pid);
+            .and_then(|credentials| u32::try_from(credentials.pid).ok());
+        let parent = window.toplevel()?.parent().and_then(|parent| {
+            self.windows
+                .iter()
+                .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &parent))
+                .map(window_id)
+        });
+        let has_popups = PopupManager::popups_for_surface(surface).next().is_some();
         Some(WindowInfo {
             id,
             title,
             app_id,
             pid,
+            size: self.screenshot_size(id),
+            parent,
+            has_popups,
         })
     }
 

@@ -84,7 +84,7 @@ to the model.
 
 - An app that exits later (`sh -c 'sleep 6; exit 1'`, after `start_app` gave up
   waiting) is reported on the next tool result as `App exited: pid=… code=1`.
-- GTK test app: a menu item that opens a dialog (shared with task 04), clicking it
+- GTK test app: File → Dialog opens a dialog; clicking it
   reports `New window: ... parent=N`; closing reports `Window N closed.`
 - Chromium: `key ctrl+w` reports the window closed (and the app exit).
 - Update the stdin example's output and README.md's example session if its format

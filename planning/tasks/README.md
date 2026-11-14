@@ -11,7 +11,6 @@ cover the rest. Each task restates what it needs from the proposal.
 
 | Task | Depends on | Size |
 | --- | --- | --- |
-| [04 Window info and management](04-window-info-and-management.md) | | M |
 | [05 Report window and app events](05-window-and-app-events.md) | | M |
 | [06 `run_actions` batches](06-run-actions.md) | 05 | L |
 | [07 Clipboard](07-clipboard.md) | | M |
@@ -19,8 +18,8 @@ cover the rest. Each task restates what it needs from the proposal.
 | [09 Accessibility tree (spike)](09-accessibility-tree.md) | | L, research |
 
 The numbers are a suggested order: 06 builds on most of the others. (Task 01, waiting
-for apps to settle after actions, task 02, the remaining input tools, and task 03,
-`zoom`, are done.)
+for apps to settle after actions, task 02, the remaining input tools, task 03,
+`zoom`, and task 04, window info and management, are done.)
 
 Not planned:
 

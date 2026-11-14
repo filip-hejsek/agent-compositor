@@ -46,8 +46,8 @@ A larger output or scale 2 would break that.
    `wp_fractional_scale_v1` and `wp_viewporter`, leave fractional out.
 5. **Zoom gains resolution**: with downscaled screenshots, `zoom` shows the region at
    up to full resolution before upscaling. Update its description if needed.
-6. Mention the image size in `screenshot`'s text (task 04) so the agent knows the
-   coordinate space.
+6. `screenshot`'s text (`Window 3, 668×458 pixels.`) and `list_windows`' `size`
+   must give the downscaled size, since that is the coordinate space.
 
 ## Testing
 

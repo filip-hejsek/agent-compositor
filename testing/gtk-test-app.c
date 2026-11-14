@@ -1,6 +1,6 @@
-// A GTK 3 window for testing input: a menu bar, a text entry, a button and a
-// scrolled list. It prints what it receives to stdout as "APP ..." lines, which
-// end up in the compositor's stderr.
+// A GTK 3 window for testing input: a menu bar (whose Dialog item opens a dialog),
+// a text entry, a button and a scrolled list. It prints what it receives to stdout
+// as "APP ..." lines, which end up in the compositor's stderr.
 //
 // Build: cc -o gtk-test-app gtk-test-app.c $(pkg-config --cflags --libs gtk+-3.0)
 
@@ -23,6 +23,24 @@ static void on_clicked(GtkButton *button, gpointer data) {
 
 static void on_menu_item(GtkMenuItem *item, gpointer data) {
     report("menu %s", gtk_menu_item_get_label(item));
+}
+
+static void on_dialog_response(GtkDialog *dialog, gint response, gpointer data) {
+    report("dialog response %d", response);
+    gtk_widget_destroy(GTK_WIDGET(dialog));
+}
+
+static void on_open_dialog(GtkMenuItem *item, gpointer window) {
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(
+        "Test dialog", GTK_WINDOW(window), GTK_DIALOG_DESTROY_WITH_PARENT, "_OK",
+        GTK_RESPONSE_OK, NULL);
+    // No title bar, as for the main window
+    gtk_window_set_decorated(GTK_WINDOW(dialog), FALSE);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_add(GTK_CONTAINER(content), gtk_label_new("A dialog"));
+    g_signal_connect(dialog, "response", G_CALLBACK(on_dialog_response), NULL);
+    gtk_widget_show_all(dialog);
+    report("dialog opened");
 }
 
 static void on_entry_changed(GtkEditable *editable, gpointer data) {
@@ -68,6 +86,10 @@ int main(int argc, char **argv) {
         g_signal_connect(item, "activate", G_CALLBACK(on_menu_item), NULL);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
     }
+    // Last, so the other items keep their positions
+    GtkWidget *dialog_item = gtk_menu_item_new_with_label("Dialog");
+    g_signal_connect(dialog_item, "activate", G_CALLBACK(on_open_dialog), window);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), dialog_item);
     gtk_menu_item_set_submenu(GTK_MENU_ITEM(file), menu);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu_bar), file);
     gtk_box_pack_start(GTK_BOX(box), menu_bar, FALSE, FALSE, 0);

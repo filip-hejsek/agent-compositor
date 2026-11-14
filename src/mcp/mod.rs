@@ -218,7 +218,22 @@ struct WindowEntry {
     /// The Wayland app ID, usually the name of the app's desktop file.
     app_id: Option<String>,
     /// Process ID of the program that owns the window.
-    pid: Option<i32>,
+    pid: Option<u32>,
+    /// [width, height] of a screenshot taken now, in pixels: the window and its open
+    /// popups. Null if the window hasn't drawn yet.
+    size: Option<[u32; 2]>,
+    /// The ID of the window this one is a dialog of.
+    parent: Option<u64>,
+    /// Whether a menu or other popup is open in the window.
+    has_popups: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ResizeParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// [width, height] in screenshot pixels, at most the output size (1280×720).
+    size: [u32; 2],
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -428,7 +443,7 @@ impl Server {
     ) -> Result<CallToolResult, McpError> {
         if screenshot {
             match self.take_screenshot(id).await? {
-                Ok(image) => result.content.push(image),
+                Ok(screenshot) => result.content.extend(screenshot),
                 Err(message) if result.is_error != Some(true) => result
                     .content
                     .push(ContentBlock::text(format!("No screenshot: {message}"))),
@@ -438,13 +453,23 @@ impl Server {
         Ok(result)
     }
 
-    /// Takes a screenshot of a window as PNG image content, or says why it can't.
+    /// Takes a screenshot of a window as a line with its size and the PNG image, or
+    /// says why it can't.
     async fn take_screenshot(
         &self,
         id: WindowId,
-    ) -> Result<Result<ContentBlock, String>, McpError> {
+    ) -> Result<Result<Vec<ContentBlock>, String>, McpError> {
         match self.run(move |state| state.screenshot(id)).await? {
-            Ok(screenshot) => Ok(Ok(png_content(screenshot).await?)),
+            Ok(screenshot) => {
+                let text = format!(
+                    "Window {id}, {}×{} pixels.",
+                    screenshot.width, screenshot.height
+                );
+                Ok(Ok(vec![
+                    ContentBlock::text(text),
+                    png_content(screenshot).await?,
+                ]))
+            }
             Err(err) => Ok(Err(format!("window {id}: {err}"))),
         }
     }
@@ -636,7 +661,7 @@ impl Server {
     ) -> Result<CallToolResult, McpError> {
         Ok(
             match self.take_screenshot(WindowId(params.window_id)).await? {
-                Ok(image) => CallToolResult::success(vec![image]),
+                Ok(screenshot) => CallToolResult::success(screenshot),
                 Err(message) => tool_error(message),
             },
         )
@@ -722,6 +747,64 @@ impl Server {
             )));
         }
         Ok(CallToolResult::success(content))
+    }
+
+    /// Asks a window to close, as its close button would. The app may close it, ask
+    /// first in a dialog window (such as to save changes), or ignore the request.
+    #[tool]
+    async fn close_window(
+        &self,
+        Parameters(params): Parameters<WindowParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        let (result, commits) = self
+            .run(move |state| (state.close_window(id), state.commits(id)))
+            .await?;
+        if let Err(err) = result {
+            return Ok(tool_error(err.to_string()));
+        }
+        self.settle(id, commits).await?;
+        let closed = self.run(move |state| state.window(id).is_none()).await?;
+        let text = if closed {
+            format!("Window {id} closed.")
+        } else {
+            format!(
+                "Asked window {id} to close; it is still open. The app may have opened a \
+                 dialog (see list_windows), close it later, or not close it."
+            )
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    /// Asks a window to change its size to [width, height] screenshot pixels. Apps may
+    /// keep a minimum or fixed size; take a screenshot to see the result.
+    #[tool]
+    async fn resize_window(
+        &self,
+        Parameters(params): Parameters<ResizeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        let [width, height] = params.size.map(|length| length.min(i32::MAX as u32) as i32);
+        let (result, commits) = self
+            .run(move |state| {
+                let result = state.resize_window(id, (width, height).into());
+                (result, state.commits(id))
+            })
+            .await?;
+        let requested = match result {
+            Ok(requested) => requested,
+            Err(err) => return Ok(tool_error(err.to_string())),
+        };
+        self.settle(id, commits).await?;
+        let mut text = format!(
+            "Asked window {id} to resize to {}×{} pixels",
+            requested.w, requested.h
+        );
+        if (requested.w, requested.h) != (width, height) {
+            text += " (clamped to the output)";
+        }
+        text += ".";
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     /// Clicks the left mouse button in a window at [x, y] (pixel space of that window's
@@ -1084,6 +1167,9 @@ fn window_entry(info: crate::WindowInfo) -> WindowEntry {
         title: info.title,
         app_id: info.app_id,
         pid: info.pid,
+        size: info.size.map(|size| [size.w as u32, size.h as u32]),
+        parent: info.parent.map(|parent| parent.0),
+        has_popups: info.has_popups,
     }
 }
 

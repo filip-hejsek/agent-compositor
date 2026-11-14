@@ -2,7 +2,7 @@
 
 Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
 
-    python3 testing/smoke_test.py [start_app|gtk|chromium|preview]...
+    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows]...
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
@@ -254,11 +254,87 @@ def test_preview():
         check("no clicks after only a preview", r.get("isError"))
 
 
+def test_windows():
+    with Client(log="windows.log") as c:
+
+        def info(wid):
+            return next((w for w in c.windows() if w["id"] == wid), None)
+
+        gtk = c.start_app("./gtk-test-app")["id"]
+        r = c.call("screenshot", window_id=gtk)
+        check(
+            "screenshot text",
+            r["content"][0]["text"] == f"Window {gtk}, 400×300 pixels."
+            and r["content"][1]["type"] == "image",
+        )
+        check("size", info(gtk)["size"] == [400, 300])
+
+        # GTK keeps a minimum height
+        r = c.call("resize_window", window_id=gtk, size=[200, 60])
+        check("resize_window", not r.get("isError"))
+        small = info(gtk)["size"]
+        check(f"resized GTK window ({small})", small[0] == 200 and small[1] < 300)
+        c.screenshot(gtk, "windows-gtk-small.png")
+        c.call("left_click", window_id=gtk, coordinate=[20, 13])
+        check("has_popups with the menu open", info(gtk)["has_popups"])
+        c.call("key", window_id=gtk, text="Down", repeat=4)
+        c.call("key", window_id=gtk, text="Return")
+        check("no popups once the menu closed", not info(gtk)["has_popups"])
+        dialog = c.wait_for_window(lambda w: w["title"] == "Test dialog", timeout=5)
+        check("dialog has its parent", dialog["parent"] == gtk)
+        check("main window has no parent", info(gtk)["parent"] is None)
+
+        r = c.call("close_window", window_id=dialog["id"])
+        check(
+            "close_window on a dialog",
+            r["content"][0]["text"] == f"Window {dialog['id']} closed."
+            and info(dialog["id"]) is None,
+        )
+        r = c.call("resize_window", window_id=gtk, size=[0, 100])
+        check("resize_window to 0 is an error", r.get("isError"))
+        r = c.call("close_window", window_id=gtk)
+        check("close_window on GTK", info(gtk) is None)
+        r = c.call("close_window", window_id=gtk)
+        check("close_window on a closed window is an error", r.get("isError"))
+
+        chromium = c.start_app("./chromium.sh")["id"]
+        c.screenshot(chromium, "windows-chromium.png")
+        r = c.call("resize_window", window_id=chromium, size=[500, 300])
+        r = c.call("left_click", window_id=chromium, coordinate=[10, 10])
+        check(
+            "click after resize_window is an error",
+            r.get("isError") and "resized" in r["content"][0]["text"],
+        )
+        r = c.call("screenshot", window_id=chromium)
+        check(
+            "screenshot after resize_window",
+            r["content"][0]["text"] == f"Window {chromium}, 500×300 pixels.",
+        )
+        # Short enough that the <select> popup sticks out
+        c.call("resize_window", window_id=chromium, size=[500, 60])
+        c.screenshot(chromium, "windows-chromium-short.png")
+        c.call("left_click", window_id=chromium, coordinate=[433, 42])
+        popup = info(chromium)
+        check(
+            f"size includes the popup ({popup['size']})",
+            popup["has_popups"] and popup["size"][1] > 60,
+        )
+        c.screenshot(chromium, "windows-chromium-popup.png")
+        c.call("key", window_id=chromium, text="Escape")
+        check("popup closed", info(chromium)["size"] == [500, 60])
+        r = c.call("resize_window", window_id=chromium, size=[5000, 400])
+        check("resize_window clamps", "1280×400 pixels (clamped" in r["content"][0]["text"])
+        check("clamped size", info(chromium)["size"] == [1280, 400])
+        c.call("close_window", window_id=chromium)
+        check("close_window on Chromium", info(chromium) is None)
+
+
 TESTS = {
     "start_app": test_start_app,
     "gtk": test_gtk,
     "chromium": test_chromium,
     "preview": test_preview,
+    "windows": test_windows,
 }
 
 for name in sys.argv[1:] or TESTS:
