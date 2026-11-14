@@ -48,7 +48,7 @@ fn client_text() -> String {
 fn clipboard_both_ways() {
     let mut event_loop = EventLoop::try_new().unwrap();
     let display = Display::new().unwrap();
-    let mut state = Tessera::new(&mut event_loop, display);
+    let mut state = Tessera::new(&mut event_loop, display, Default::default());
 
     let (server_end, client_end) = UnixStream::pair().unwrap();
     state

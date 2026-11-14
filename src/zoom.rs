@@ -65,8 +65,10 @@ impl From<ScreenshotError> for ZoomError {
 }
 
 impl Tessera {
-    /// Renders a region of a window, enlarged to fit the output's size (by at most
-    /// [`MAX_ZOOM`]), with its aspect ratio kept.
+    /// Renders a region of a window, enlarged to fit the output's size in pixels (by at
+    /// most [`MAX_ZOOM`]), with its aspect ratio kept, and within the image limits.
+    /// The window is rendered at full resolution, so a region of a screenshot that
+    /// was scaled down shows more detail.
     ///
     /// The region, from its top-left corner to its bottom-right corner (exclusive), is
     /// in the pixel space of the window's last screenshot, which must
@@ -90,24 +92,16 @@ impl Tessera {
             .current_mode()
             .map(|mode| mode.size)
             .unwrap_or(frame.image_size);
-        let (size, factor) = zoom_size(region.size, max);
+        let (size, factor) = self.image_limits.fit_into(region.size, max, MAX_ZOOM);
 
         let rendered = self.render_window_image(id)?;
-        // Screenshot pixels → logical pixels → pixels of the rendered image. These are
-        // the same today, but needn't be if screenshots get downscaled.
+        // Screenshot pixels → logical pixels → pixels of the rendered image, which
+        // differ if the screenshot was scaled down
         let render_scale = self.output.current_scale().fractional_scale();
-        let to_rendered = render_scale / frame.scale;
+        let (to_x, to_y) = (render_scale / frame.scale.x, render_scale / frame.scale.y);
         let source = Rectangle::new(
-            (
-                region.loc.x as f64 * to_rendered,
-                region.loc.y as f64 * to_rendered,
-            )
-                .into(),
-            (
-                region.size.w as f64 * to_rendered,
-                region.size.h as f64 * to_rendered,
-            )
-                .into(),
+            (region.loc.x as f64 * to_x, region.loc.y as f64 * to_y).into(),
+            (region.size.w as f64 * to_x, region.size.h as f64 * to_y).into(),
         );
         let mut pixels = resample(&rendered, source, size);
         unpremultiply(&mut pixels);
@@ -143,16 +137,6 @@ fn check_region(
         });
     }
     Ok(Rectangle::from_extremities(top_left, bottom_right))
-}
-
-/// The size of a zoomed image of a region, fitting into `max` with the aspect ratio
-/// kept, and its zoom factor, at most [`MAX_ZOOM`].
-fn zoom_size(region: Size<i32, Physical>, max: Size<i32, Physical>) -> (Size<i32, Physical>, f64) {
-    let factor = (max.w as f64 / region.w as f64)
-        .min(max.h as f64 / region.h as f64)
-        .min(MAX_ZOOM);
-    let scaled = |length: i32| ((length as f64 * factor).round() as i32).clamp(1, i32::MAX);
-    ((scaled(region.w), scaled(region.h)).into(), factor)
 }
 
 #[cfg(test)]
@@ -197,28 +181,5 @@ mod tests {
             region(-1, 0, 10, 10),
             Err(ZoomError::OutOfBounds { .. })
         ));
-    }
-
-    #[test]
-    fn sizes() {
-        let max = (1280, 720).into();
-        // Wide regions fit the width, tall ones the height
-        assert_eq!(zoom_size((320, 90).into(), max), ((1280, 360).into(), 4.0));
-        assert_eq!(zoom_size((160, 180).into(), max), ((640, 720).into(), 4.0));
-        // At most MAX_ZOOM
-        assert_eq!(zoom_size((10, 5).into(), max), ((80, 40).into(), 8.0));
-        // The whole output stays as it is
-        assert_eq!(
-            zoom_size((1280, 720).into(), max),
-            ((1280, 720).into(), 1.0)
-        );
-        let (size, factor) = zoom_size((300, 100).into(), max);
-        assert_eq!(size, (1280, 427).into());
-        assert!((factor - 1280.0 / 300.0).abs() < 1e-9);
-        // Larger than the output (a scaled-down screenshot) shrinks
-        assert_eq!(
-            zoom_size((2560, 1440).into(), max),
-            ((1280, 720).into(), 0.5)
-        );
     }
 }

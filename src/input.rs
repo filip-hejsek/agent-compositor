@@ -21,7 +21,7 @@ use smithay::{
         keyboard::{FilterResult, Keycode, Keysym, xkb},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    utils::{Logical, Physical, Point, SERIAL_COUNTER, Size},
+    utils::{Logical, Physical, Point, SERIAL_COUNTER, Scale, Size},
 };
 
 use crate::{Tessera, WindowId};
@@ -148,8 +148,11 @@ pub(crate) struct WindowInput {
 pub(crate) struct ScreenshotFrame {
     pub(crate) image_size: Size<i32, Physical>,
     geometry_size: Size<i32, Logical>,
-    /// The output's scale: screenshot pixels per logical pixel.
-    pub(crate) scale: f64,
+    /// The output's scale when the screenshot was taken.
+    output_scale: f64,
+    /// Screenshot pixels per logical pixel, on each axis: the output's scale, times
+    /// the factor the screenshot was scaled down by.
+    pub(crate) scale: Scale<f64>,
 }
 
 /// The state of the seat's pointer and keyboard that limits where input can go.
@@ -236,15 +239,25 @@ pub fn check_text(text: &str) -> Result<(), InputError> {
 
 impl Tessera {
     /// Remembers what a screenshot of a window covered, so later pointer positions
-    /// can be mapped to it.
-    pub(crate) fn record_screenshot(&mut self, id: WindowId, image_size: Size<i32, Physical>) {
+    /// can be mapped to it: an image of `image_size` showing `logical_size` of the
+    /// window.
+    pub(crate) fn record_screenshot(
+        &mut self,
+        id: WindowId,
+        image_size: Size<i32, Physical>,
+        logical_size: Size<f64, Logical>,
+    ) {
         let Some(window) = self.window(id) else {
             return;
         };
         let frame = ScreenshotFrame {
             image_size,
             geometry_size: window.geometry().size,
-            scale: self.output.current_scale().fractional_scale(),
+            output_scale: self.output.current_scale().fractional_scale(),
+            scale: Scale {
+                x: image_size.w as f64 / logical_size.w,
+                y: image_size.h as f64 / logical_size.h,
+            },
         };
         self.window_input.entry(id).or_default().screenshot = Some(frame);
     }
@@ -338,7 +351,7 @@ impl Tessera {
             .and_then(|input| input.screenshot)
             .ok_or(InputError::NoScreenshot)?;
         let scale = self.output.current_scale().fractional_scale();
-        if window.geometry().size != frame.geometry_size || scale != frame.scale {
+        if window.geometry().size != frame.geometry_size || scale != frame.output_scale {
             return Err(InputError::Resized);
         }
         Ok(frame)
@@ -382,15 +395,19 @@ impl Tessera {
     }
 
     /// The pointer's last position in a window, in the pixel space of the window's
-    /// screenshots at the current scale.
+    /// last screenshot.
     pub fn pointer_position(&self, id: WindowId) -> Result<Point<f64, Physical>, InputError> {
         self.existing_window(id)?;
-        let position = self
-            .window_input
-            .get(&id)
+        let input = self.window_input.get(&id);
+        let position = input
             .and_then(|input| input.pointer)
             .ok_or(InputError::NoPointer)?;
-        Ok(position.to_physical(self.output.current_scale().fractional_scale()))
+        // The pointer is only moved in screenshot coordinates, so there is a screenshot
+        let scale = input.and_then(|input| input.screenshot).map_or_else(
+            || self.output.current_scale().fractional_scale().into(),
+            |frame| frame.scale,
+        );
+        Ok(position.to_physical(scale))
     }
 
     /// Presses or releases a mouse button, wherever the pointer is.

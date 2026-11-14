@@ -4,12 +4,14 @@ Tools for driving the compositor through its MCP server with real apps. `cargo t
 has unit tests and a few protocol-level tests with a minimal Wayland client
 (`tests/`); anything involving real apps is tested with these.
 
-- `mcp_client.py`: a minimal MCP client over stdio (`Client.call`, `call_all` for
+- `mcp_client.py`: a minimal MCP client over stdio (`Client(args=[...])` passes
+  options to the compositor, `Client.call`, `call_all` for
   concurrent calls, `start_app`,
   `windows`, `wait_for_window`, `screenshot`, and `save_image` for images in any result). Apps started with `start_app` run in this
   directory.
 - `smoke_test.py`: checks `start_app`, `zoom`, `preview_windows`, the window tools, the
-  input tools, `run_actions`, the clipboard and the event notes in results against both test apps. Run it after any
+  input tools, `run_actions`, the clipboard, the event notes in results, and scale 2
+  and a large output with scaled-down screenshots against both test apps. Run it after any
   change to input or rendering.
 - `gtk-test-app.c`: a GTK 3 window (menu bar whose File → Dialog opens a dialog,
   entry, button, scrolled list) that

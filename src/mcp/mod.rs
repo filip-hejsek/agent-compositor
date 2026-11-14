@@ -41,7 +41,7 @@ use smithay::{
 };
 use tokio::sync::oneshot;
 
-use crate::{Commits, Event, MouseButton, Screenshot, Tessera, WindowId};
+use crate::{Commits, Config, Event, MouseButton, Screenshot, Tessera, WindowId};
 
 mod actions;
 mod schema;
@@ -105,10 +105,10 @@ type Job = Box<dyn FnOnce(&mut Tessera) + Send>;
 ///
 /// Logs must not go to stdout. Programs started by the compositor get `/dev/null` as
 /// stdin, and their stdout goes to stderr.
-pub fn run_stdio() -> Result<(), Box<dyn Error>> {
+pub fn run_stdio(config: Config) -> Result<(), Box<dyn Error>> {
     let mut event_loop: EventLoop<Tessera> = EventLoop::try_new()?;
     let display: Display<Tessera> = Display::new()?;
-    let mut state = Tessera::new(&mut event_loop, display);
+    let mut state = Tessera::new(&mut event_loop, display, config);
     tracing::info!("listening on {:?}", state.socket_name);
 
     let notes = Notes::default();
@@ -332,7 +332,8 @@ struct WindowEntry {
 struct ResizeParams {
     /// The window ID, from list_windows.
     window_id: u64,
-    /// [width, height] in screenshot pixels, at most the output size (1280×720).
+    /// [width, height] in pixels, as in a screenshot that isn't scaled down; at most
+    /// the output size.
     size: [u32; 2],
     /// Also return a screenshot of the window, taken after it has settled.
     #[serde(default)]
@@ -426,13 +427,16 @@ impl Server {
     ) -> Result<Result<Vec<ContentBlock>, String>, McpError> {
         match self.run(move |state| state.screenshot(id)).await? {
             Ok(screenshot) => {
-                let text = format!(
-                    "Window {id}, {}×{} pixels.",
-                    screenshot.width, screenshot.height
-                );
+                let image = screenshot.image;
+                let mut text = format!("Window {id}, {}×{} pixels", image.width, image.height);
+                let full = screenshot.full_size;
+                if (full.w as u32, full.h as u32) != (image.width, image.height) {
+                    text += &format!(" (scaled down from {}×{})", full.w, full.h);
+                }
+                text += ".";
                 Ok(Ok(vec![
                     ContentBlock::text(text),
-                    png_content(screenshot).await?,
+                    png_content(image).await?,
                 ]))
             }
             Err(err) => Ok(Err(format!("window {id}: {err}"))),
@@ -732,8 +736,8 @@ impl Server {
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
-    /// Asks a window to change its size to [width, height] screenshot pixels. Apps may
-    /// keep a minimum or fixed size; take a screenshot to see the result.
+    /// Asks a window to change its size to [width, height] pixels. Apps may keep a
+    /// minimum or fixed size; take a screenshot to see the result.
     #[tool]
     async fn resize_window(
         &self,

@@ -1,5 +1,5 @@
 use smithay::{
-    output::{Mode, Output, PhysicalProperties, Subpixel},
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::wayland_server::DisplayHandle,
     utils::{Logical, Physical, Rectangle, Size, Transform},
 };
@@ -7,10 +7,13 @@ use smithay::{
 use crate::Tessera;
 
 /// Creates a virtual output (there is no real screen behind it) and advertises it to clients.
+///
+/// `size` is in pixels, and `scale` an integer scale.
 pub(crate) fn create_virtual_output(
     dh: &DisplayHandle,
     name: &str,
     size: Size<i32, Physical>,
+    scale: i32,
 ) -> Output {
     let mode = Mode {
         size,
@@ -31,7 +34,7 @@ pub(crate) fn create_virtual_output(
     output.change_current_state(
         Some(mode),
         Some(Transform::Normal),
-        None,
+        Some(Scale::Integer(scale)),
         Some((0, 0).into()),
     );
     output.set_preferred(mode);

@@ -11,7 +11,7 @@ use smithay::{
     utils::{Logical, Physical, Rectangle, Size, Transform},
 };
 
-use crate::{Tessera, WindowId, render::render_window};
+use crate::{Tessera, WindowId, render::render_window, resample::resample};
 
 /// A rendered image of a window, or of part of one.
 pub struct Screenshot {
@@ -19,6 +19,14 @@ pub struct Screenshot {
     pub height: u32,
     /// RGBA, 8 bits per channel, not premultiplied, rows top to bottom.
     pub pixels: Vec<u8>,
+}
+
+/// A screenshot of a window ([`Tessera::screenshot`]).
+pub struct WindowScreenshot {
+    pub image: Screenshot,
+    /// The size at the output's scale, before scaling down to the image limits; the
+    /// image's size if it wasn't scaled down.
+    pub full_size: Size<i32, Physical>,
 }
 
 impl Screenshot {
@@ -64,11 +72,12 @@ impl Tessera {
             .is_some_and(|window| self.clipped_screenshot_bounds(window).is_some())
     }
 
-    /// The size a screenshot of a window would have now, in pixels, or `None` if
-    /// there is no such window or it has no content yet.
+    /// The size a screenshot of a window would have now, in pixels (after scaling
+    /// down to the image limits), or `None` if there is no such window or it has no
+    /// content yet.
     pub fn screenshot_size(&self, id: WindowId) -> Option<Size<i32, Physical>> {
         let bounds = self.clipped_screenshot_bounds(self.window(id)?)?;
-        Some(self.to_pixels(bounds.size))
+        Some(self.image_limits.fit(self.to_pixels(bounds.size)))
     }
 
     /// What a screenshot of a window covers: [`screenshot_bounds`] clipped to the
@@ -91,15 +100,27 @@ impl Tessera {
     /// Renders a window, together with its subsurfaces and popups.
     ///
     /// The image covers the window geometry (which excludes client-side shadows),
-    /// extended right and down to fit popups, up to the size of the output.
-    pub fn screenshot(&mut self, id: WindowId) -> Result<Screenshot, ScreenshotError> {
-        let mut screenshot = self.render_window_image(id)?;
-        unpremultiply(&mut screenshot.pixels);
-        self.record_screenshot(
-            id,
-            (screenshot.width as i32, screenshot.height as i32).into(),
-        );
-        Ok(screenshot)
+    /// extended right and down to fit popups, up to the size of the output. It is
+    /// rendered at the output's scale, then scaled down if it exceeds the image
+    /// limits. Pointer positions are in its pixel space afterwards.
+    pub fn screenshot(&mut self, id: WindowId) -> Result<WindowScreenshot, ScreenshotError> {
+        let rendered = self.render_window_image(id)?;
+        let full_size = (rendered.width as i32, rendered.height as i32).into();
+        let size = self.image_limits.fit(full_size);
+        let mut image = if size == full_size {
+            rendered
+        } else {
+            let pixels = resample(&rendered, Rectangle::from_size(full_size.to_f64()), size);
+            Screenshot {
+                width: size.w as u32,
+                height: size.h as u32,
+                pixels,
+            }
+        };
+        unpremultiply(&mut image.pixels);
+        let scale = self.output.current_scale().fractional_scale();
+        self.record_screenshot(id, size, full_size.to_f64().to_logical(scale));
+        Ok(WindowScreenshot { image, full_size })
     }
 
     /// Renders a window like [`Tessera::screenshot`], without recording the frame for

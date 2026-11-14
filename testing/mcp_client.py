@@ -23,11 +23,13 @@ DEFAULT_BINARY = os.path.join(HERE, "..", "target", "debug", "agent-compositor")
 
 
 class Client:
-    def __init__(self, binary=DEFAULT_BINARY, log="compositor.log", quiet=False):
+    def __init__(
+        self, binary=DEFAULT_BINARY, log="compositor.log", quiet=False, args=()
+    ):
         self.quiet = quiet
         self.log = open(log, "w")  # noqa: SIM115 (open while the compositor runs)
         self.process = subprocess.Popen(
-            [binary],
+            [binary, *args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self.log,

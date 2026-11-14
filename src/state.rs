@@ -36,6 +36,8 @@ use smithay::{
     },
 };
 
+use crate::{Config, ImageLimits};
+
 /// Identifies a toplevel window. IDs are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowId(pub u64);
@@ -110,6 +112,8 @@ pub struct Tessera {
     /// Apps started with [`Tessera::spawn`].
     pub(crate) apps: crate::apps::Apps,
     pub(crate) clipboard: crate::clipboard::Clipboard,
+    /// Screenshots and zoomed images are scaled down to these.
+    pub(crate) image_limits: ImageLimits,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -125,7 +129,7 @@ pub struct Tessera {
 }
 
 impl Tessera {
-    pub fn new(event_loop: &mut EventLoop<Self>, display: Display<Self>) -> Self {
+    pub fn new(event_loop: &mut EventLoop<Self>, display: Display<Self>, config: Config) -> Self {
         let start_time = std::time::Instant::now();
 
         let dh = display.handle();
@@ -161,7 +165,12 @@ impl Tessera {
         // Here we assume that there is always pointer plugged in
         seat.add_pointer();
 
-        let output = crate::output::create_virtual_output(&dh, "virtual-1", (1280, 720).into());
+        let output = crate::output::create_virtual_output(
+            &dh,
+            "virtual-1",
+            config.pixel_size(),
+            config.scale,
+        );
 
         // Setup a wayland socket that will be used to accept clients
         let socket_name = Self::init_wayland_listener(display, event_loop);
@@ -207,6 +216,7 @@ impl Tessera {
             commits: HashMap::new(),
             apps: crate::apps::Apps::new(exit_sender),
             clipboard: Default::default(),
+            image_limits: config.image_limits,
 
             compositor_state,
             xdg_shell_state,

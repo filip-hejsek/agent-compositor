@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut event_loop: EventLoop<Tessera> = EventLoop::try_new()?;
     let display: Display<Tessera> = Display::new()?;
-    let mut state = Tessera::new(&mut event_loop, display);
+    let mut state = Tessera::new(&mut event_loop, display, Default::default());
 
     // Reading stdin on a thread works for any kind of stdin (a pipe, a terminal, a
     // regular file), unlike polling it.
@@ -110,7 +110,8 @@ fn screenshot(state: &mut Tessera, args: &str) -> Result<(), String> {
 
     let screenshot = state
         .screenshot(id)
-        .map_err(|err| format!("window {id}: {err}"))?;
+        .map_err(|err| format!("window {id}: {err}"))?
+        .image;
     let file = File::create(path).map_err(|err| format!("cannot create {path:?}: {err}"))?;
     screenshot
         .write_png(BufWriter::new(file))

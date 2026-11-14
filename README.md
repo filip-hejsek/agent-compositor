@@ -13,7 +13,7 @@ out.
 
 ## Design
 
-- **Headless.** There is a single virtual output (1280×720), with no real screen
+- **Headless.** There is a single virtual output (1280×720 by default), with no real screen
   behind it.
 - **No window manager.** Each toplevel window is laid out on its own, together with
   its subsurfaces and popups. Windows don't overlap, stack or move.
@@ -54,7 +54,7 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `list_windows` | Lists open windows with their ID, title, app ID, PID, screenshot size, parent window (for dialogs) and whether a popup is open. |
 | `screenshot` | Returns a PNG of a window (`window_id`), including its popups, after a line with its size. |
 | `close_window` | Asks a window to close; the app may ask first or ignore it. |
-| `resize_window` | Asks a window to change to `size` (`[width, height]` in screenshot pixels, at most the output). |
+| `resize_window` | Asks a window to change to `size` (`[width, height]` in full-resolution pixels, at most the output). |
 | `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click` | Clicks at `coordinate`, or where the pointer last was in the window. `text` holds modifier keys, such as `ctrl+shift`. |
 | `left_click_drag` | Drags with the left button from `start_coordinate` to `coordinate`. |
 | `mouse_move` | Moves the pointer to `coordinate`. |
@@ -77,6 +77,24 @@ action has settled, saving a separate `screenshot` call. Coordinates are `[x, y]
 window's latest screenshot, so a window needs a screenshot before its first click, and
 a new one if it was resized since.
 
+### Options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--output-size WxH` | `1280x720` | The output's size in logical pixels, the largest a window can be. |
+| `--scale N` | `1` | The output's scale, an integer from 1 to 4. Apps draw at N times the logical size, so screenshots are N times as large and sharper. Fractional scales aren't supported. |
+| `--max-screenshot N` | `1568` | The most pixels on a screenshot's long edge. |
+| `--max-screenshot-tokens N` | `1450` | The most image tokens in a screenshot, counted as ⌈w/28⌉ × ⌈h/28⌉. |
+
+Screenshots (and zoomed images) beyond either limit are scaled down, and the
+screenshot's text line says so (`Window 3, 1400×788 pixels (scaled down from
+2560×1440).`). Coordinates are always in the pixels of the image the agent got; `zoom`
+renders at full resolution, so it shows more detail of a scaled-down screenshot. The
+defaults suit all Claude models, and keep the default output's screenshots unscaled;
+Claude Opus 4.7 and later accept up to 2576 pixels and 4784 tokens, though each
+screenshot then costs more of the context. `resize_window` takes sizes in
+full-resolution pixels (the size before scaling down).
+
 Every result ends with notes about what happened since the previous one, such as
 a dialog opened by a click or an app that crashed:
 
@@ -96,7 +114,7 @@ Logs go to stderr. Set `RUST_LOG` (for example `RUST_LOG=debug`) to control them
 
 ### Library
 
-The compositor is a library. `agent_compositor::mcp::run_stdio()` runs the MCP server;
+The compositor is a library. `agent_compositor::mcp::run_stdio(config)` runs the MCP server;
 the compositor itself (`Tessera`) runs on a calloop event loop and can be driven
 directly. The MCP server runs on a tokio runtime on a second thread and sends work to
 the compositor over a channel.

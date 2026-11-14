@@ -2,13 +2,14 @@
 
 Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
 
-    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard]...
+    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard|scale]...
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
 """
 
 import base64
+import re
 import subprocess
 import sys
 import time
@@ -608,6 +609,80 @@ def test_notes():
         check("list_windows has no notes", len(r["content"]) == 1)
 
 
+def screenshot_sizes(r):
+    """The image size and full size from a screenshot's text line in a result."""
+    pattern = r"Window \d+, (\d+)×(\d+) pixels(?: \(scaled down from (\d+)×(\d+)\))?\."
+    for text in texts(r):
+        if m := re.fullmatch(pattern, text):
+            size = [int(m[1]), int(m[2])]
+            return size, [int(m[3]), int(m[4])] if m[3] else size
+    return None, None
+
+
+def test_scale():
+    log = "scale.log"
+    with Client(log=log, args=["--scale", "2"]) as c:
+        wid = c.start_app("./gtk-test-app")["id"]
+        r = c.call("screenshot", window_id=wid)
+        size, full = screenshot_sizes(r)
+        check("scale 2: GTK at twice the size", size == full == [800, 600])
+        save_image(r, "scale-gtk.png")
+        c.call("left_click", window_id=wid, coordinate=[400, 170])
+        with open(log) as f:
+            check("scale 2: click lands", "APP button clicked 1" in f.read())
+        r = c.call("cursor_position", window_id=wid)
+        check("scale 2: cursor_position", texts(r) == ["X=400, Y=170"])
+
+        r = c.call("start_app", program="./chromium.sh", screenshot=True)
+        cid = r["structuredContent"]["window"]["id"]
+        size, full = screenshot_sizes(r)
+        check("scale 2: Chromium at twice the size", full == [1336, 916])
+        save_image(r, "scale-chromium.png")
+        # The entry at (150, 42) in logical pixels, in the scaled-down screenshot
+        f = 2 * size[0] / full[0]
+        c.call("left_click", window_id=cid, coordinate=[round(150 * f), round(42 * f)])
+        c.call("type", window_id=cid, text="sharp")
+        title = next(w["title"] for w in c.windows() if w["id"] == cid)
+        check("scale 2: Chromium click lands", title.endswith("entry=sharp"))
+
+    with Client(log="large.log", args=["--output-size", "2560x1440"]) as c:
+        r = c.call("start_app", program="./chromium.sh")
+        wid = r["structuredContent"]["window"]["id"]
+        r = c.call("resize_window", window_id=wid, size=[9999, 9999], screenshot=True)
+        check(
+            "large output: resize clamps to it",
+            "2560×1440 pixels (clamped" in texts(r)[0],
+        )
+        size, full = screenshot_sizes(r)
+        check(
+            f"large output: screenshot scaled down to {size}",
+            full == [2560, 1440]
+            and size[0] <= 1568
+            and abs(size[0] / size[1] - 16 / 9) < 0.01,
+        )
+        save_image(r, "large-chromium.png")
+        f = size[0] / 2560
+        r = c.call("list_windows")
+        check(
+            "large output: list_windows gives the scaled size",
+            r["structuredContent"]["windows"][0]["size"] == size,
+        )
+        # The entry at (150, 42) in full-resolution pixels
+        c.call("left_click", window_id=wid, coordinate=[round(150 * f), round(42 * f)])
+        c.call("type", window_id=wid, text="large")
+        title = next(w["title"] for w in c.windows() if w["id"] == wid)
+        check("large output: click lands", title.endswith("entry=large"))
+        r = c.call("zoom", window_id=wid, region=[0, 0, size[0], size[1]])
+        zoom_size = None
+        for block in r["content"]:
+            if block["type"] == "image":
+                png = base64.b64decode(block["data"])
+                zoom_size = [int.from_bytes(png[16:20]), int.from_bytes(png[20:24])]
+        check(f"large output: zoom within the limits ({zoom_size})", zoom_size == size)
+        r = c.call("zoom", window_id=wid, region=[0, 0, 200, 100])
+        check("large output: zoom on a region", save_image(r, "large-zoom.png"))
+
+
 TESTS = {
     "start_app": test_start_app,
     "gtk": test_gtk,
@@ -617,6 +692,7 @@ TESTS = {
     "notes": test_notes,
     "batch": test_batch,
     "clipboard": test_clipboard,
+    "scale": test_scale,
 }
 
 for name in sys.argv[1:] or TESTS:

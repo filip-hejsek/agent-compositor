@@ -23,7 +23,16 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 
 ## Compositor
 
-- A single virtual output, 1280×720. The size is arbitrary.
+- A single virtual output, configured with `Config` (`Tessera::new`) and the binary's
+  options (`--output-size`, `--scale`, `--max-screenshot`,
+  `--max-screenshot-tokens`, parsed by hand: clap isn't worth it for four options).
+  The default is 1280×720 at scale 1; the size is arbitrary. The size is logical, so
+  a scale changes how sharp windows are, not how much fits.
+- Only integer scales (1 to 4), set on the output as `Scale::Integer`; clients learn
+  it from `wl_output.scale` (`wl_compositor` stays at version 5, so no
+  `preferred_buffer_scale`). Fractional scales were rejected: they need
+  `wp_fractional_scale_v1` and `wp_viewporter`, which are more trouble than they are
+  worth.
 - No window manager: each toplevel is laid out on its own at the output's top-left
   corner, together with its subsurfaces and popups. Windows don't overlap, stack or
   move. Apps should still behave as they would on a regular desktop compositor.
@@ -44,6 +53,15 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - A screenshot covers the window geometry (so it leaves out client-side shadows),
   extended right and down to fit open popups, and clipped to the output.
 - Screenshots are unpremultiplied RGBA, encoded as PNG with the `png` crate.
+- Screenshots are rendered at the output's scale and then scaled down, if needed, to
+  the image limits (`ImageLimits`: at most 1568 pixels on the long edge and 1450
+  tokens, ⌈w/28⌉ × ⌈h/28⌉, by default), with `resample`. The Claude API rejects
+  oversized images rather than shrinking them, and hosts can't be counted on to.
+  The defaults are within every Claude model's limits (earlier models: 1568 pixels,
+  about 1.15 megapixels) and leave the default output's screenshots (1280×720, 1196
+  tokens) unscaled. The factor is per image, not fixed for the output, so small
+  windows stay at full resolution. `Tessera` does it (not the MCP layer), so
+  `screenshot_size`, `preview` and pointer mapping agree on one pixel space.
 - Frame callbacks are sent to all windows on a timer at the output's refresh rate
   (60 Hz), as if a real screen were refreshing. Sending them only on screenshots
   left clients showing old content, for example after input.
@@ -57,7 +75,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   origin is the window geometry's top-left corner). Positions need a screenshot
   first, and are rejected if the window changed size or scale since, rather than
   rescaled, because the layout may have reflowed. Positions outside the last
-  screenshot are rejected.
+  screenshot are rejected. The screenshot's frame (`ScreenshotFrame`) records its
+  image pixels per logical pixel on each axis (output scale times the downscale
+  factor), which `pointer_move`, `cursor_position` and `zoom` map through.
 - Each window remembers where the pointer last was in it, so clicks without a
   position work after the pointer was used in another window.
 - Keys are found in the seat's keymap (US), preferring keycodes up to 255 (some
@@ -174,9 +194,11 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   but doesn't record one, so later coordinates still refer to the full screenshot,
   as in the computer use tool. It renders the window anew rather than cropping the
   last screenshot, which the server doesn't keep; pixels outside the new render (a
-  popup closed since) are transparent. The region is scaled to fit the output size
-  (1280×720) with its aspect ratio kept, by at most 8× (`MAX_ZOOM`), since tiny
-  regions only become big blurs. The result is a text line (`Region [x0, y0, x1, y1]
+  popup closed since) are transparent. The region is scaled to fit the output's size
+  in pixels with its aspect ratio kept, by at most 8× (`MAX_ZOOM`, relative to the
+  screenshot's pixels), since tiny regions only become big blurs, and then to the
+  image limits. It renders at full resolution, so it shows more detail of a
+  scaled-down screenshot. The result is a text line (`Region [x0, y0, x1, y1]
   at 4.27×`) and the PNG.
 - Images are scaled with a hand-written separable cubic filter on premultiplied
   pixels (`src/resample.rs`), rather than the `image` or `fast_image_resize`
@@ -195,25 +217,28 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   combined image: the cost in image tokens is the same (they scale with area), the
   text ties each image to its window without labels drawn into pixels, and a grid
   could exceed image size limits and get shrunk unpredictably. Each image fits into
-  320×180 (a quarter of the output per side, about 75 tokens), never enlarged; text
+  320×180 (a quarter of the default output per side, about 75 tokens), never enlarged; text
   is often unreadable at that size, which is acceptable. At most 16 windows
   (`MAX_PREVIEWS`) get images per call, since every image counts against the host's
   limits on images per conversation; the rest are listed by ID. `window_ids` picks
   windows, by default all. Like `zoom`, a preview doesn't record a screenshot frame.
-- `list_windows` gives each window's `size` (what a screenshot would be now:
-  `Tessera::screenshot_size`, computed without rendering, null before the window
-  has drawn), `parent` (the toplevel's `xdg_toplevel.set_parent`, which dialogs
+- `list_windows` gives each window's `size` (what a screenshot would be now, after
+  scaling down: `Tessera::screenshot_size`, computed without rendering, null before
+  the window has drawn), `parent` (the toplevel's `xdg_toplevel.set_parent`, which dialogs
   set) and `has_popups`. PIDs are `u32` everywhere.
 - `screenshot` results, including those of `screenshot: true`, start with a text
   line `Window 3, 668×458 pixels.`, before the image, as the computer use tool
-  advises. The toplevel's offset in the image isn't reported: it is always (0, 0).
+  advises. A scaled-down one adds the full size: `Window 3, 1400×788 pixels (scaled
+  down from 2560×1440).`, which is the unit `resize_window` takes. The toplevel's offset in the image isn't reported: it is always (0, 0).
 - `close_window` sends `xdg_toplevel.close`, like a close button; it never kills the
   process. It waits for the window to settle and then says whether the window is
   gone (`Window 3 closed.`) or still open, since the app may ask first in a dialog
   or ignore the request.
-- `resize_window` takes `size` in screenshot pixels, converted to logical with the
-  output scale and clamped to the output (anything larger would be clipped from
-  screenshots); below 1 is an error. It sends a configure with that size and
+- `resize_window` takes `size` in full-resolution pixels (as in a screenshot that
+  isn't scaled down), converted to logical with the output scale and clamped to the
+  output (anything larger would be clipped from screenshots); below 1 is an error.
+  Not in scaled-down screenshot pixels, since the downscale factor depends on the
+  size; sizes within the image limits are the same either way. It sends a configure with that size and
   settles. The app may pick another size; the result says what was requested
   (and if it was clamped), and the stale-screenshot check makes the agent take a
   new screenshot. It takes `screenshot` like the input tools; `close_window` doesn't,

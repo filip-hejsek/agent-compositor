@@ -6,8 +6,8 @@ use crate::{
     Screenshot, ScreenshotError, Tessera, WindowId, resample::resample, screenshot::unpremultiply,
 };
 
-/// The box a preview fits into, in pixels: a quarter of the output's 1280×720 per
-/// side, about 75 image tokens.
+/// The box a preview fits into, in pixels: a quarter of the default output's
+/// 1280×720 per side, about 75 image tokens.
 pub const PREVIEW_SIZE: (u32, u32) = (320, 180);
 
 /// A small image of a window.
@@ -26,6 +26,7 @@ impl Tessera {
     pub fn preview(&mut self, id: WindowId) -> Result<Preview, ScreenshotError> {
         let rendered = self.render_window_image(id)?;
         let full = (rendered.width as i32, rendered.height as i32).into();
+        let screenshot_size = self.image_limits.fit(full);
         let size = preview_size(full, PREVIEW_SIZE);
         let mut pixels = resample(&rendered, Rectangle::from_size(full.to_f64()), size);
         unpremultiply(&mut pixels);
@@ -35,8 +36,8 @@ impl Tessera {
                 height: size.h as u32,
                 pixels,
             },
-            full_width: rendered.width,
-            full_height: rendered.height,
+            full_width: screenshot_size.w as u32,
+            full_height: screenshot_size.h as u32,
         })
     }
 }

@@ -6,7 +6,6 @@ has detailed instructions in [tasks/](tasks/README.md).
 
 ## Tasks
 
-8. [Configurable output and screenshot limits](tasks/08-output-size-and-image-limits.md)
 9. [Accessibility tree (spike)](tasks/09-accessibility-tree.md)
 
 ## Input
