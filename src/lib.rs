@@ -28,7 +28,7 @@ mod screenshot;
 mod state;
 mod zoom;
 
-pub use input::{InputError, MouseButton};
+pub use input::{InputError, MouseButton, check_text};
 pub use manage::WindowError;
 pub use preview::{PREVIEW_SIZE, Preview};
 pub use screenshot::{Screenshot, ScreenshotError};

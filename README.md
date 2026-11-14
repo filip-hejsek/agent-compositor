@@ -66,6 +66,7 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `zoom` | Returns an enlarged image of `region` (`[x0, y0, x1, y1]` in screenshot pixels), to read small text. |
 | `cursor_position` | Returns the pointer's position in the window, in screenshot pixels. |
 | `wait` | Waits `duration` seconds (up to 300). |
+| `run_actions` | Runs up to 20 input actions (`actions`: `{action, input}` with a tool name and its parameters) in order, stopping at the first failure, then returns a line per action and a screenshot of the last window acted on (unless `screenshot_after` is false). |
 
 Every input tool takes a `window_id`. While a mouse button or keys are held in one
 window, actions that would move the pointer or keyboard focus to another window fail. `start_app`, `resize_window` and the input tools also take

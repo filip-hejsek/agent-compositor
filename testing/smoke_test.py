@@ -2,7 +2,7 @@
 
 Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
 
-    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes]...
+    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch]...
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
@@ -388,6 +388,95 @@ def test_windows():
         check("close_window on Chromium", info(chromium) is None)
 
 
+def test_batch():
+    with Client(log="batch.log") as c:
+        r = c.call("start_app", program="./chromium.sh", screenshot=True)
+        wid = r["structuredContent"]["window"]["id"]
+
+        def title():
+            return next(w["title"] for w in c.windows() if w["id"] == wid)
+
+        def step(action, **params):
+            return {"action": action, "input": {"window_id": wid, **params}}
+
+        r = c.call(
+            "run_actions",
+            actions=[
+                step("left_click", coordinate=[150, 42]),
+                step("type", text="batch"),
+                step("key", text="Return"),
+            ],
+        )
+        check(
+            "run_actions",
+            not r.get("isError")
+            and texts(r)[0]
+            == f"1. left_click (window {wid}): OK\n2. type (window {wid}): OK\n"
+            f"3. key (window {wid}): OK"
+            and title().endswith("entry=batch | key=Enter"),
+        )
+        check("run_actions screenshot", save_image(r, "batch.png"))
+
+        # Validation fails, so nothing runs
+        r = c.call(
+            "run_actions",
+            actions=[
+                step("type", text="x"),
+                step("key", text="NoSuchKey"),
+                step("left_click", coordinate=[5000, 0]),
+                {"action": "wait", "input": {"duration": 0.1}},
+            ],
+            screenshot_after=False,
+        )
+        check(
+            f"invalid run_actions ({texts(r)})",
+            r.get("isError")
+            and texts(r)[0].startswith(f"1. type (window {wid}): Not executed:")
+            and f'2. key (window {wid}): ERROR: unknown key "NoSuchKey"' in texts(r)[0]
+            and "3. left_click" in texts(r)[0]
+            and "outside" in texts(r)[0]
+            and "4. wait: Not executed" in texts(r)[0]
+            and len(r["content"]) == 1
+            and title().endswith("key=Enter"),
+        )
+        r = c.call("run_actions", actions=[step("key", text="a", screenshot=True)])
+        check("screenshot in a step is invalid", "screenshot_after" in texts(r)[0])
+        r = c.call("run_actions", actions=[step("key", txt="a")])
+        check("unknown parameter is invalid", 'unknown parameter "txt"' in texts(r)[0])
+
+        # A second window, closed by step 1, so step 2 fails while running
+        other = c.start_app("./chromium.sh")["id"]
+        c.screenshot(other, "batch-other.png")
+        r = c.call(
+            "run_actions",
+            actions=[
+                {"action": "key", "input": {"window_id": other, "text": "ctrl+w"}},
+                {"action": "type", "input": {"window_id": other, "text": "x"}},
+                step("type", text="never"),
+            ],
+        )
+        check(
+            f"run_actions stops at a failure ({texts(r)})",
+            r.get("isError")
+            and texts(r)[0]
+            == f"1. key (window {other}): OK\n"
+            f"2. type (window {other}): ERROR: no window with ID {other}\n"
+            f"3. type (window {wid}): Not executed: an earlier action in this batch "
+            "failed."
+            and f"Window {other} closed." in texts(r)
+            and f"No screenshot: window {other}: no such window" in texts(r)
+            and not title().endswith("never"),
+        )
+
+        r = c.call(
+            "run_actions", actions=[step("key", text="a")], screenshot_after=False
+        )
+        check(
+            "screenshot_after false",
+            len(r["content"]) == 1 and title().endswith("entry=batcha"),
+        )
+
+
 def texts(result):
     return [b["text"] for b in result["content"] if b["type"] == "text"]
 
@@ -454,6 +543,7 @@ TESTS = {
     "preview": test_preview,
     "windows": test_windows,
     "notes": test_notes,
+    "batch": test_batch,
 }
 
 for name in sys.argv[1:] or TESTS:

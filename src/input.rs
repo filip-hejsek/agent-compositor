@@ -222,6 +222,18 @@ enum TypeStep {
     Inject(Vec<Keysym>),
 }
 
+/// Checks that [`Tessera::type_text`] can type a text: it has no control characters
+/// other than newlines and tabs.
+pub fn check_text(text: &str) -> Result<(), InputError> {
+    match text
+        .chars()
+        .find(|&c| c.is_control() && c != '\n' && c != '\t')
+    {
+        Some(c) => Err(InputError::ControlCharacter(c)),
+        None => Ok(()),
+    }
+}
+
 impl Tessera {
     /// Remembers what a screenshot of a window covered, so later pointer positions
     /// can be mapped to it.
@@ -278,7 +290,31 @@ impl Tessera {
     ) -> Result<(), InputError> {
         let window = self.existing_window(id)?;
         self.seat_input.check_pointer(id)?;
-        let frame = self.screenshot_frame(id, &window)?;
+        let frame = self.checked_frame(id, &window, position)?;
+        self.move_pointer(id, &window, position.to_logical(frame.scale));
+        Ok(())
+    }
+
+    /// Checks a position as [`Tessera::pointer_move`] would, without moving anything:
+    /// the window exists, and the position is inside its last screenshot, which is
+    /// still valid.
+    pub fn check_position(
+        &self,
+        id: WindowId,
+        position: Point<f64, Physical>,
+    ) -> Result<(), InputError> {
+        let window = self.existing_window(id)?;
+        self.checked_frame(id, &window, position).map(|_| ())
+    }
+
+    /// The window's last screenshot, if it is still valid and contains `position`.
+    fn checked_frame(
+        &self,
+        id: WindowId,
+        window: &Window,
+        position: Point<f64, Physical>,
+    ) -> Result<ScreenshotFrame, InputError> {
+        let frame = self.screenshot_frame(id, window)?;
         let size = frame.image_size.to_f64();
         if position.x < 0.0 || position.y < 0.0 || position.x >= size.w || position.y >= size.h {
             return Err(InputError::OutOfBounds {
@@ -286,8 +322,7 @@ impl Tessera {
                 height: frame.image_size.h as u32,
             });
         }
-        self.move_pointer(id, &window, position.to_logical(frame.scale));
-        Ok(())
+        Ok(frame)
     }
 
     /// The window's last screenshot, if coordinates in it are still valid: the window
@@ -465,6 +500,7 @@ impl Tessera {
     /// Return and tabs as Tab; other control characters are an error, and then nothing
     /// is typed.
     pub fn type_text(&mut self, text: &str) -> Result<(), InputError> {
+        check_text(text)?;
         let shift = self.find_key(Keysym::Shift_L).map(|(keycode, _)| keycode);
         let mut steps = Vec::new();
         for c in text.chars() {

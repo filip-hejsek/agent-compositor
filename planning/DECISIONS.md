@@ -147,6 +147,27 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   presses in a row). `start_app` then returns structured content plus an image, so
   its output schema is set explicitly (`schema_for_output`) rather than through
   `Json`.
+- `run_actions` runs a batch of input actions in order and stops at the first
+  failure, because MCP has no batching semantics: a host may run several tool calls
+  of one turn concurrently and doesn't stop after a failure. The standalone tools
+  stay, since models are better at single calls. Each action is an `Action`
+  (`src/mcp/actions.rs`), parsed into the standalone tool's params struct, and
+  performed by one function (`Server::perform`) for both. Its schema is loose
+  (`{action, input}`, with `input` any object), since inlining every action's
+  schema would cost thousands of tokens in every request; inputs are checked in
+  code, rejecting unknown parameters and `screenshot` (the batch has
+  `screenshot_after`, default true). The whole batch is validated before anything
+  runs (parameters, window IDs, key names, text, coordinates against the last
+  screenshots, with `Tessera::check_position` and `check_text`), and every invalid
+  step is reported, the rest "Not executed". Failures that depend on earlier steps
+  (a held button, a window an earlier step closed, a resize making coordinates
+  stale) show when the step runs. Each step settles like a standalone tool. The
+  result is a numbered line per step (`2. type (window 3): OK`, `ERROR: ...`, or
+  `Not executed: an earlier action in this batch failed.`, after the computer use
+  tool's halt text), then the event notes and a real screenshot of the last window
+  among the steps up to the failure (`wait` has none), or a line saying why there
+  is none. At most 20 steps. Overlapping tool calls can interleave with a batch;
+  there is no lock.
 - `zoom` takes `region` as `[x0, y0, x1, y1]` in the pixel space of the window's
   latest screenshot, with `x1, y1` exclusive, as in most image APIs. It needs a
   valid screenshot (same check as pointer positions, `Tessera::screenshot_frame`)

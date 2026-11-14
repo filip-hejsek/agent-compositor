@@ -9,7 +9,7 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
   `windows`, `wait_for_window`, `screenshot`, and `save_image` for images in any result). Apps started with `start_app` run in this
   directory.
 - `smoke_test.py`: checks `start_app`, `zoom`, `preview_windows`, the window tools, the
-  input tools and the event notes in results against both test apps. Run it after any
+  input tools, `run_actions` and the event notes in results against both test apps. Run it after any
   change to input or rendering.
 - `gtk-test-app.c`: a GTK 3 window (menu bar whose File → Dialog opens a dialog,
   entry, button, scrolled list) that
