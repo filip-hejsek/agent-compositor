@@ -230,9 +230,18 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   gets `SIGTERM` when `Tessera` is dropped, and `PR_SET_PDEATHSIG` (`SIGTERM`) covers
   the started process when the compositor is killed. The death signal fires when the
   thread that spawned the app exits, so `spawn` must be called on the event loop's
-  thread. Checked with Chromium: its helper processes go away in both cases. Groups
-  are signalled even after their leader exited (its children may still run), at a
-  small risk of hitting a reused PID.
+  thread. Checked with Chromium: its helper processes go away in both cases.
+- Groups are signalled even after the started process exited, since its children
+  may still run. To never hit a reused PID, they are signalled through a pidfd
+  (`pidfd_send_signal` with `PIDFD_SIGNAL_PROCESS_GROUP`, Linux 6.9), opened before
+  the process can be reaped: it refers to the process, not its number, and fails
+  with `ESRCH` once the group is empty. A pidfd is closed when its app has exited
+  and its group is empty (checked at every exit), so the open ones are about as
+  many as the apps' Wayland connections. Without pidfd support the group is killed
+  by number, and only while the started process hasn't exited. Rejected: not
+  reaping the process until the compositor exits (zombies pile up, and exit
+  statuses would need `waitid` with `WNOWAIT`), and a supervisor process per app
+  that starts it (an extra process each, and more code).
 - `start_app` waits for the app: it polls every 20 ms, for up to 5 s, until the
   app's window (`Tessera::app_window`) has drawn, then settles it like an input tool
   (with up to 2 s instead of 1 s, since apps draw a few times while starting) and

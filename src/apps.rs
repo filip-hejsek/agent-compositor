@@ -4,7 +4,10 @@
 use std::{
     collections::HashMap,
     io,
-    os::{fd::AsFd, unix::process::CommandExt},
+    os::{
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        unix::process::CommandExt,
+    },
     process::{Command, ExitStatus, Stdio},
     thread,
     time::Duration,
@@ -14,7 +17,8 @@ use smithay::{
     reexports::{
         calloop::channel::Sender,
         rustix::process::{
-            Pid, Signal, getppid, kill_process_group, set_parent_process_death_signal,
+            Pid, PidfdFlags, Signal, getppid, kill_process_group, pidfd_open,
+            set_parent_process_death_signal,
         },
         wayland_server::protocol::wl_surface::WlSurface,
     },
@@ -45,6 +49,12 @@ pub(crate) struct Apps {
 
 struct StartedApp {
     pid: u32,
+    /// Refers to the app's process even after it was reaped, so its process group can
+    /// be signalled without the risk of hitting a reused PID. Closed once the app has
+    /// exited and its group is empty, or if pidfds aren't supported.
+    pidfd: Option<OwnedFd>,
+    /// Whether the app's exit was recorded.
+    exited: bool,
     token: XdgActivationToken,
     /// The ID the next window had when the app was started.
     first_window: WindowId,
@@ -66,9 +76,22 @@ impl Drop for Apps {
     /// in the app's process group.
     fn drop(&mut self) {
         for app in &self.started {
-            if let Some(pid) = Pid::from_raw(app.pid as i32) {
-                // Fails if the group is gone already
-                let _ = kill_process_group(pid, Signal::TERM);
+            let result = match &app.pidfd {
+                Some(pidfd) => signal_group(pidfd.as_fd(), libc::SIGTERM),
+                None => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+            };
+            match result {
+                // The group is gone
+                Err(err) if err.raw_os_error() == Some(libc::ESRCH) => {}
+                // No pidfd, or a kernel without PIDFD_SIGNAL_PROCESS_GROUP (before
+                // 6.9): by number, while the app's own process hasn't exited. Its
+                // PID can't have been reused then, unless it was reaped just now.
+                Err(_) if !app.exited => {
+                    if let Some(pid) = Pid::from_raw(app.pid as i32) {
+                        let _ = kill_process_group(pid, Signal::TERM);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -82,7 +105,8 @@ impl Tessera {
     /// driver's stdin and stdout are usually its connection. It gets an
     /// activation token (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`), which
     /// [`Tessera::app_window`] uses to find its window. It runs in a process group of
-    /// its own, which is sent `SIGTERM` when the compositor is dropped, and the
+    /// its own, which is sent `SIGTERM` when the compositor is dropped (even after
+    /// the app's own process exited, through a pidfd on Linux 6.9 and later), and the
     /// kernel kills it if the thread that started it exits, so call this from the
     /// event loop's thread.
     ///
@@ -109,7 +133,7 @@ impl Tessera {
                 set_parent_process_death_signal(Some(Signal::TERM))?;
                 // The parent may have exited before the signal was set up
                 if getppid() != parent {
-                    return Err(io::Error::from_raw_os_error(3)); // ESRCH
+                    return Err(io::Error::from_raw_os_error(libc::ESRCH));
                 }
                 Ok(())
             });
@@ -122,8 +146,13 @@ impl Tessera {
             }
         };
         let pid = child.id();
+        // Before the app is reaped, so the pidfd is certainly of this process
+        let pidfd =
+            Pid::from_raw(pid as i32).and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok());
         self.apps.started.push(StartedApp {
             pid,
+            pidfd,
+            exited: false,
             token,
             first_window: self.next_window_id(),
         });
@@ -148,6 +177,21 @@ impl Tessera {
     pub(crate) fn app_exited(&mut self, pid: u32, status: ExitStatus) {
         tracing::info!(pid, %status, "exited");
         self.apps.exits.insert(pid, status);
+        if let Some(app) = (self.apps.started.iter_mut()).rfind(|app| app.pid == pid && !app.exited)
+        {
+            app.exited = true;
+        }
+        // Close the pidfds of apps that are gone with all their processes. Groups that
+        // still have processes are checked again at the next exit.
+        for app in self.apps.started.iter_mut().filter(|app| app.exited) {
+            if app
+                .pidfd
+                .as_ref()
+                .is_some_and(|pidfd| signal_group(pidfd.as_fd(), 0).is_err())
+            {
+                app.pidfd = None;
+            }
+        }
         self.push_event(Event::AppExited { pid, status });
     }
 
@@ -195,6 +239,28 @@ impl Tessera {
 
     pub(crate) fn forget_app_window(&mut self, id: WindowId) {
         self.apps.activated.remove(&id);
+    }
+}
+
+/// Sends a signal to the process group of the process a pidfd refers to, or with
+/// signal 0, checks that the group still has processes. Needs Linux 6.9.
+fn signal_group(pidfd: BorrowedFd<'_>, signal: libc::c_int) -> io::Result<()> {
+    // Not in the libc crate yet
+    const PIDFD_SIGNAL_PROCESS_GROUP: libc::c_uint = 1 << 2;
+    // Safety: a valid pidfd, and no siginfo
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            pidfd.as_raw_fd(),
+            signal,
+            std::ptr::null::<libc::siginfo_t>(),
+            PIDFD_SIGNAL_PROCESS_GROUP,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -267,5 +333,28 @@ mod tests {
         assert!(descends_from(me, me));
         assert!(descends_from(me, parent));
         assert!(!descends_from(parent, me));
+    }
+
+    #[test]
+    fn group_signal_after_reaping() {
+        // The leader exits at once and leaves a process in its group
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30 & exit 0"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(child.id() as i32).unwrap();
+        let pidfd = pidfd_open(pid, PidfdFlags::empty()).unwrap();
+        assert!(child.wait().unwrap().success());
+        signal_group(pidfd.as_fd(), 0).expect("the group still has sleep in it");
+        signal_group(pidfd.as_fd(), libc::SIGTERM).unwrap();
+        for _ in 0..100 {
+            if signal_group(pidfd.as_fd(), 0).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let err = signal_group(pidfd.as_fd(), 0).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ESRCH));
     }
 }

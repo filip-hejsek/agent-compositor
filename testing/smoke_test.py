@@ -9,6 +9,7 @@ screenshots this saves in the current directory.
 """
 
 import base64
+import subprocess
 import sys
 import time
 
@@ -213,10 +214,9 @@ def test_chromium():
         )
 
         # Closing the last window quits Chromium
-        r = c.call("key", window_id=wid, text="ctrl+w")
-        notes = texts(r)[-1].splitlines()
+        notes = notes_of(c.call("key", window_id=wid, text="ctrl+w"))
         if len(notes) < 2:
-            notes += texts(c.call("wait", duration=1))[-1].splitlines()
+            notes += notes_of(c.call("wait", duration=1))
         check(
             f"last window closed and app exit ({notes})",
             notes
@@ -226,6 +226,8 @@ def test_chromium():
 
 def test_start_app():
     with Client(log="start_app.log") as c:
+        # Leaves a process behind in its group, for after the compositor exits
+        c.call("start_app", program="sh", args=["-c", "sleep 123.25 & exit 0"])
         r = c.call("start_app", program="false")
         check("app that fails", r["structuredContent"]["exit"] == {"code": 1})
         r = c.call("start_app", program="./no-such-program")
@@ -259,6 +261,12 @@ def test_start_app():
             for window in (gtk, chromium):
                 c.call("close_window", window_id=window["id"])
             c.call("wait", duration=1)
+    for _ in range(50):
+        left = subprocess.run(["pgrep", "-f", "^sleep 123.25"], check=False)
+        if left.returncode == 1:
+            break
+        time.sleep(0.02)
+    check("processes of an exited app are stopped", left.returncode == 1)
 
 
 def test_preview():
@@ -382,6 +390,11 @@ def test_windows():
 
 def texts(result):
     return [b["text"] for b in result["content"] if b["type"] == "text"]
+
+
+def notes_of(result):
+    """The event notes in the result of an action without a screenshot."""
+    return [line for text in texts(result)[1:] for line in text.splitlines()]
 
 
 def test_notes():
