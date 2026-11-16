@@ -337,23 +337,25 @@ mod tests {
 
     #[test]
     fn group_signal_after_reaping() {
-        // The leader exits at once and leaves a process in its group
-        let mut child = Command::new("sh")
-            .args(["-c", "sleep 30 & exit 0"])
+        let mut leader = Command::new("sleep")
+            .arg("30")
             .process_group(0)
             .spawn()
             .unwrap();
-        let pid = Pid::from_raw(child.id() as i32).unwrap();
+        // A second process in the leader's group. It is this process's child, not an
+        // orphan, so the test reaps it rather than waiting for PID 1 to.
+        let mut member = Command::new("sleep")
+            .arg("30")
+            .process_group(leader.id() as i32)
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(leader.id() as i32).unwrap();
         let pidfd = pidfd_open(pid, PidfdFlags::empty()).unwrap();
-        assert!(child.wait().unwrap().success());
-        signal_group(pidfd.as_fd(), 0).expect("the group still has sleep in it");
+        leader.kill().unwrap();
+        leader.wait().unwrap();
+        signal_group(pidfd.as_fd(), 0).expect("the group still has the member in it");
         signal_group(pidfd.as_fd(), libc::SIGTERM).unwrap();
-        for _ in 0..100 {
-            if signal_group(pidfd.as_fd(), 0).is_err() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        member.wait().unwrap();
         let err = signal_group(pidfd.as_fd(), 0).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::ESRCH));
     }
