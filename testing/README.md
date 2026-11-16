@@ -56,8 +56,10 @@ with Client(log="run.log") as c:
   `ensure_surface_for_gicon: assertion failed`; `GLYCIN_DISABLE_SANDBOX=1` didn't
   help (glycin 2.2.6). The GTK test app avoids icons by having no title bar, whose
   close button is one. Other GTK apps may crash this way in such containers.
-- Chromium works without `--no-sandbox` here; its D-Bus and GPU errors in the log
-  are harmless.
+- `chromium.sh` runs the first of `chromium`, `chromium-browser` and `google-chrome`
+  on `PATH`, adding `--no-sandbox` as root. Chrome for Testing works too:
+  `--disable-infobars` hides its banner, which would move the page down. Chromium's
+  D-Bus and GPU errors in the log are harmless.
 - Two Chromium windows in one profile belong to one process, so quick clicks at the
   same position in both count as a double click.
 - GTK 3 ignores a click on a menu item within about 0.5 s of the menu opening (as
