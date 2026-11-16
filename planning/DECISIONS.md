@@ -17,7 +17,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`, `spawn()`,
-  `app_exit()`, `app_window()`, `set_clipboard()`, `request_clipboard()`, `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `close_window()`, `resize_window()`, `refresh()`, and the input methods
+  `app_exit()`, `app_window()`, `insert_client()`, `clients()`, `set_clipboard()`, `request_clipboard()`, `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `close_window()`, `resize_window()`, `refresh()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `key()`, ...). Drivers (the
   MCP server, `examples/stdin.rs`) are built only on that API.
 
@@ -40,6 +40,12 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   top-left corner were at the output's top-left corner. So a popup is never to the
   left of or above its window's geometry.
 - Window IDs are assigned by the compositor (`u64`, starting at 1) and never reused.
+- Client (Wayland connection) IDs likewise (`ClientId`), assigned in
+  `Tessera::insert_client`, which the listening socket and the tests use, and kept
+  in the client's `ClientState`. `Tessera::clients()` lists the connected clients
+  from wayland-backend's own client list, so nothing has to be removed on
+  disconnect. Each has its PID (socket credentials), process name
+  (`/proc/<pid>/comm`) and windows.
 - Every toplevel is marked activated, since each is the only window on its own
   screen. Screenshots then show windows as focused, whichever has keyboard focus.
 - `WindowCreated` is reported at the window's first commit, not when the toplevel is
@@ -226,8 +232,10 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   windows, by default all. Like `zoom`, a preview doesn't record a screenshot frame.
 - `list_windows` gives each window's `size` (what a screenshot would be now, after
   scaling down: `Tessera::screenshot_size`, computed without rendering, null before
-  the window has drawn), `parent` (the toplevel's `xdg_toplevel.set_parent`, which dialogs
-  set) and `has_popups`. PIDs are `u32` everywhere.
+  the window has drawn), `client` (its client ID), `parent` (the toplevel's `xdg_toplevel.set_parent`, which dialogs
+  set) and `has_popups`. PIDs are `u32` everywhere. `list_clients` lists clients with `id`,
+  `pid`, `name` and `windows`, including those without windows; one process can have
+  several. The event notes don't mention clients.
 - `screenshot` results, including those of `screenshot: true`, start with a text
   line `Window 3, 668×458 pixels.`, before the image, as the computer use tool
   advises. A scaled-down one adds the full size: `Window 3, 1400×788 pixels (scaled

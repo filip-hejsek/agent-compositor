@@ -18,6 +18,7 @@
 #![allow(irrefutable_let_patterns)]
 
 mod apps;
+mod clients;
 mod clipboard;
 mod config;
 mod handlers;
@@ -34,11 +35,12 @@ mod screenshot;
 mod state;
 mod zoom;
 
+pub use clients::{ClientId, ClientInfo, ClientState};
 pub use clipboard::{ClipboardError, ClipboardText, Selection, read_clipboard};
 pub use config::{Config, ImageLimits};
 pub use input::{InputError, MouseButton, check_text};
 pub use manage::WindowError;
 pub use preview::{PREVIEW_SIZE, Preview};
 pub use screenshot::{Screenshot, ScreenshotError, WindowScreenshot};
-pub use state::{ClientState, Commits, Event, Tessera, WindowId, WindowInfo};
+pub use state::{Commits, Event, Tessera, WindowId, WindowInfo};
 pub use zoom::{MAX_ZOOM, Zoom, ZoomError};

@@ -319,6 +319,9 @@ struct WindowEntry {
     title: Option<String>,
     /// The Wayland app ID, usually the name of the app's desktop file.
     app_id: Option<String>,
+    /// The ID of the client (Wayland connection) that owns the window, from
+    /// list_clients.
+    client: Option<u64>,
     /// Process ID of the program that owns the window.
     pid: Option<u32>,
     /// [width, height] of a screenshot taken now, in pixels: the window and its open
@@ -328,6 +331,23 @@ struct WindowEntry {
     parent: Option<u64>,
     /// Whether a menu or other popup is open in the window.
     has_popups: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ClientList {
+    clients: Vec<ClientEntry>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ClientEntry {
+    /// The client ID, as in list_windows. IDs are never reused.
+    id: u64,
+    /// Process ID of the program that made the connection.
+    pid: Option<u32>,
+    /// The process's name, at most 15 bytes (from /proc/<pid>/comm).
+    name: Option<String>,
+    /// IDs of the client's open windows.
+    windows: Vec<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -651,6 +671,26 @@ impl Server {
             })
             .await?;
         Ok(Json(WindowList { windows }))
+    }
+
+    /// Lists the connected clients (Wayland connections) with their process IDs and
+    /// windows. One process can have several connections, and a client may have no
+    /// windows.
+    #[tool(annotations(read_only_hint = true))]
+    async fn list_clients(&self) -> Result<Json<ClientList>, McpError> {
+        let clients = self
+            .run(|state| {
+                (state.clients().into_iter())
+                    .map(|client| ClientEntry {
+                        id: client.id.0,
+                        pid: client.pid,
+                        name: client.name,
+                        windows: client.windows.into_iter().map(|id| id.0).collect(),
+                    })
+                    .collect()
+            })
+            .await?;
+        Ok(Json(ClientList { clients }))
     }
 
     /// Takes a screenshot of a window, including its open popups such as menus.
@@ -1109,6 +1149,7 @@ fn window_entry(info: crate::WindowInfo) -> WindowEntry {
         id: info.id.0,
         title: info.title,
         app_id: info.app_id,
+        client: info.client.map(|client| client.0),
         pid: info.pid,
         size: info.size.map(|size| [size.w as u32, size.h as u32]),
         parent: info.parent.map(|parent| parent.0),

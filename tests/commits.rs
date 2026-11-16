@@ -2,12 +2,12 @@
 
 use std::{
     os::unix::net::UnixStream,
-    sync::{Arc, mpsc},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
-use agent_compositor::{ClientState, Event, Tessera};
+use agent_compositor::{Event, Tessera};
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
@@ -26,10 +26,7 @@ fn popup_commits_count_for_their_window() {
     let mut state = Tessera::new(&mut event_loop, display, Default::default());
 
     let (server_end, client_end) = UnixStream::pair().unwrap();
-    state
-        .display_handle
-        .insert_client(server_end, Arc::new(ClientState::default()))
-        .unwrap();
+    state.insert_client(server_end).unwrap();
 
     // The client reports each step after a roundtrip, so the compositor has handled
     // its commits, and waits for the go-ahead before the next one

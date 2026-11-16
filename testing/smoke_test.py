@@ -328,6 +328,16 @@ def test_windows():
         check("no popups once the menu closed", not info(gtk)["has_popups"])
         dialog = c.wait_for_window(lambda w: w["title"] == "Test dialog", timeout=5)
         check("dialog has its parent", dialog["parent"] == gtk)
+        r = c.call("list_clients")
+        clients = r["structuredContent"]["clients"]
+        owner = next((cl for cl in clients if cl["id"] == dialog["client"]), None)
+        check(
+            f"list_clients: dialog's client has both windows ({clients})",
+            owner is not None
+            and owner["windows"] == [gtk, dialog["id"]]
+            and owner["pid"] == dialog["pid"]
+            and owner["name"] == "gtk-test-app",
+        )
         check("main window has no parent", info(gtk)["parent"] is None)
 
         r = c.call("close_window", window_id=dialog["id"])

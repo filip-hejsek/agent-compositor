@@ -8,12 +8,12 @@ use std::{
         fd::{AsFd, OwnedFd},
         unix::net::UnixStream,
     },
-    sync::{Arc, mpsc},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
-use agent_compositor::{ClientState, ClipboardError, Event, Selection, Tessera, read_clipboard};
+use agent_compositor::{ClipboardError, Event, Selection, Tessera, read_clipboard};
 use smithay::reexports::{
     calloop::EventLoop,
     rustix::pipe::{PipeFlags, pipe_with},
@@ -66,10 +66,7 @@ fn both_ways(selection: Selection) {
     let mut state = Tessera::new(&mut event_loop, display, Default::default());
 
     let (server_end, client_end) = UnixStream::pair().unwrap();
-    state
-        .display_handle
-        .insert_client(server_end, Arc::new(ClientState::default()))
-        .unwrap();
+    state.insert_client(server_end).unwrap();
 
     let (step_sender, steps) = mpsc::channel();
     let (go_sender, go) = mpsc::channel();

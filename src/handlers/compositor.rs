@@ -1,4 +1,4 @@
-use crate::{Tessera, state::ClientState};
+use crate::{ClientState, Tessera};
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     reexports::wayland_server::{

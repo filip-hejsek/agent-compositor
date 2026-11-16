@@ -51,7 +51,8 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | Tool | Effect |
 | --- | --- |
 | `start_app` | Starts a program (`program`, optional `args`) in the compositor and returns its PID and first window, once it has drawn. |
-| `list_windows` | Lists open windows with their ID, title, app ID, PID, screenshot size, parent window (for dialogs) and whether a popup is open. |
+| `list_windows` | Lists open windows with their ID, title, app ID, client, PID, screenshot size, parent window (for dialogs) and whether a popup is open. |
+| `list_clients` | Lists the clients (Wayland connections) with their ID, PID, process name and windows. |
 | `screenshot` | Returns a PNG of a window (`window_id`), including its popups, after a line with its size. |
 | `close_window` | Asks a window to close; the app may ask first or ignore it. |
 | `resize_window` | Asks a window to change to `size` (`[width, height]` in full-resolution pixels, at most the output). |

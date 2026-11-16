@@ -6,12 +6,12 @@ use std::{
         fd::{AsFd, FromRawFd, OwnedFd},
         unix::{fs::FileExt, net::UnixStream},
     },
-    sync::{Arc, mpsc},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
-use agent_compositor::{ClientState, Config, Event, ImageLimits, Tessera};
+use agent_compositor::{Config, Event, ImageLimits, Tessera};
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
@@ -49,10 +49,7 @@ fn scaled_down_screenshots_map_positions() {
     let mut state = Tessera::new(&mut event_loop, display, config);
 
     let (server_end, client_end) = UnixStream::pair().unwrap();
-    state
-        .display_handle
-        .insert_client(server_end, Arc::new(ClientState::default()))
-        .unwrap();
+    state.insert_client(server_end).unwrap();
 
     let (report_sender, reports) = mpsc::channel();
     let (go_sender, go) = mpsc::channel();

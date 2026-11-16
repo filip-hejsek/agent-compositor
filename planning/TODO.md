@@ -29,8 +29,6 @@ has detailed instructions in [tasks/](tasks/README.md).
 ## MCP server
 
 - Open question: an HTTP transport, in addition to stdio.
-- Expose clients (Wayland connections) to the agent: a tool listing clients with
-  their PIDs, and the client ID in window info.
 - An agent portal: an xdg-desktop-portal backend whose file chooser skips the
   dialog and asks the agent for the path.
 - Open question: should new windows start at the output size (configured

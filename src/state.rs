@@ -3,7 +3,6 @@ use std::{
     ffi::OsString,
     fmt,
     process::{Command, ExitStatus},
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -18,15 +17,11 @@ use smithay::{
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
-        wayland_server::{
-            Display, DisplayHandle, Resource,
-            backend::{ClientData, ClientId, DisconnectReason},
-            protocol::wl_surface::WlSurface,
-        },
+        wayland_server::{Display, DisplayHandle, protocol::wl_surface::WlSurface},
     },
     utils::{Physical, Size},
     wayland::{
-        compositor::{CompositorClientState, CompositorState, get_parent, with_states},
+        compositor::{CompositorState, get_parent, with_states},
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::xdg::{XdgShellState, XdgToplevelSurfaceData},
@@ -36,7 +31,7 @@ use smithay::{
     },
 };
 
-use crate::{Config, ImageLimits};
+use crate::{ClientId, Config, ImageLimits};
 
 /// Identifies a toplevel window. IDs are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,6 +72,8 @@ pub struct WindowInfo {
     pub id: WindowId,
     pub title: Option<String>,
     pub app_id: Option<String>,
+    /// The client (Wayland connection) that owns the window.
+    pub client: Option<ClientId>,
     /// Process ID of the client that owns the window.
     pub pid: Option<u32>,
     /// The size a screenshot would have now ([`Tessera::screenshot_size`]), or
@@ -100,6 +97,7 @@ pub struct Tessera {
     pub loop_signal: LoopSignal,
 
     next_window_id: u64,
+    pub(crate) next_client_id: u64,
     pub(crate) events: Vec<Event>,
     /// Created on first use, since it is only needed for screenshots.
     pub(crate) renderer: Option<PixmanRenderer>,
@@ -212,6 +210,7 @@ impl Tessera {
             loop_signal,
             socket_name,
             next_window_id: 1,
+            next_client_id: 1,
             events: Vec::new(),
             renderer: None,
             window_input: HashMap::new(),
@@ -351,7 +350,8 @@ impl Tessera {
             Some((data.title.clone(), data.app_id.clone()))
         })
         .unwrap_or_default();
-        let pid = self.client_pid(id);
+        let client = self.window_client(id);
+        let pid = client.as_ref().and_then(|client| self.pid_of(client));
         let parent = window.toplevel()?.parent().and_then(|parent| {
             self.windows
                 .iter()
@@ -363,19 +363,12 @@ impl Tessera {
             id,
             title,
             app_id,
+            client: client.as_ref().and_then(crate::clients::client_id),
             pid,
             size: self.screenshot_size(id),
             parent,
             has_popups,
         })
-    }
-
-    /// Process ID of the client that owns a window.
-    pub(crate) fn client_pid(&self, id: WindowId) -> Option<u32> {
-        let surface = self.window(id)?.toplevel()?.wl_surface().clone();
-        let client = self.display_handle.get_client(surface.id()).ok()?;
-        let credentials = client.get_credentials(&self.display_handle).ok()?;
-        u32::try_from(credentials.pid).ok()
     }
 
     fn init_wayland_listener(
@@ -396,10 +389,9 @@ impl Tessera {
                 // Inside the callback, you should insert the client into the display.
                 //
                 // You may also associate some data with the client when inserting the client.
-                state
-                    .display_handle
-                    .insert_client(client_stream, Arc::new(ClientState::default()))
-                    .unwrap();
+                if let Err(err) = state.insert_client(client_stream) {
+                    tracing::warn!("couldn't add a client: {err}");
+                }
             })
             .expect("Failed to init the wayland event source.");
 
@@ -419,18 +411,6 @@ impl Tessera {
 
         socket_name
     }
-}
-
-/// Data associated with a wayland client that connects to Tessera.
-/// One instance of this type per client.
-#[derive(Default)]
-pub struct ClientState {
-    pub compositor_state: CompositorClientState,
-}
-
-impl ClientData for ClientState {
-    fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
 }
 
 /// The ID of a window created by [`Tessera`].
