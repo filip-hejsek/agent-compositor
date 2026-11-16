@@ -105,6 +105,10 @@ int main(int argc, char **argv) {
     gtk_box_pack_start(GTK_BOX(box), button, FALSE, FALSE, 0);
 
     GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
+    // A fixed height, so that the wheel step (the page size to the power 2/3, 25
+    // here) doesn't depend on the fonts
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scrolled), 125);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scrolled), 125);
     GtkWidget *list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     for (int i = 0; i < 100; i++) {
         char label[32];
@@ -115,7 +119,7 @@ int main(int argc, char **argv) {
     GtkAdjustment *adjustment =
         gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scrolled));
     g_signal_connect(adjustment, "value-changed", G_CALLBACK(on_scrolled), NULL);
-    gtk_box_pack_start(GTK_BOX(box), scrolled, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(box), scrolled, FALSE, FALSE, 0);
 
     gtk_container_add(GTK_CONTAINER(window), box);
     gtk_widget_show_all(window);

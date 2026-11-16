@@ -104,7 +104,7 @@ def test_gtk():
             scroll_direction="down",
             scroll_amount=3,
         )
-        check("scroll", "APP scroll 150" in app_lines())
+        check("scroll", "APP scroll 75" in app_lines())
 
         r = c.call("left_click", window_id=wid, coordinate=[20, 13], screenshot=True)
         check("click with a screenshot", save_image(r, "gtk-menu.png"))
