@@ -4,9 +4,10 @@ A Wayland compositor for AI agents. It runs graphical applications with no physi
 screen or input devices, and is meant to let an agent see and drive them through an
 embedded [MCP](https://modelcontextprotocol.io) server.
 
-It is built for agents only. Anything a human-facing desktop needs but an agent
-doesn't (real displays, hardware input, window decorations, a window manager) is left
-out.
+It is built for agents rather than people sitting at a screen. Anything a
+human-facing desktop needs but an agent doesn't (real displays, hardware input,
+window decorations, a window manager) is left out. Agents are the main focus, but
+the same pieces can serve fully automated UI tests too.
 
 > **Status:** early development. Agents can start apps, list their windows, take
 > screenshots and send basic mouse and keyboard input over MCP.

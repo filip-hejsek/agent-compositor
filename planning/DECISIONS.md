@@ -6,15 +6,17 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 
 ## Overall
 
-- Built for agents only. Anything a human-facing desktop needs but an agent doesn't
-  (real displays, hardware input, window decorations, a window manager) is left out.
+- Built for agents, not for humans at a screen. Anything a human-facing desktop
+  needs but an agent doesn't (real displays, hardware input, window decorations, a
+  window manager) is left out.
 - The main use case is agents testing GUI apps interactively: an agent reacts to
   what it sees, so it needs the right information to act on. That needs ways to
   simulate conditions (input devices, protocols, timing) and to capture everything
   an app outputs, more than the streamlined MCP tools give. Such features are built
   into Tessera first and tested with in-process Rust tests (`tests/`); an agent
   interface for them waits until it's clear what agents need (see TODO.md, task 10).
-  Fully automated tests are not the focus.
+  Fully automated tests are not the focus, but features that also serve them are
+  welcome.
 - End-to-end tests are Python scripts in `testing/` (an MCP client and test apps),
   not `cargo test`, because they need GTK and Chromium installed and are checked by
   looking at screenshots as much as by assertions. Compositor behaviour that a few
