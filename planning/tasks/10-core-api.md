@@ -33,12 +33,10 @@ them; the MCP tools keep working as they do, rebuilt on the core API.
 ## Approach
 
 Don't design the whole API up front. Let the first test-oriented features shape it,
-and move only what they need out of the way:
+and move only what they need out of the way. Tests use the harness in
+`tests/common/` (see DECISIONS.md); extend it with the interfaces they need.
 
-1. A shared test harness in `tests/` (e.g. `tests/common/`): create a `Tessera`,
-   connect a `wayland-client` client on a socketpair, run both until a condition
-   holds. Each test file repeats this today.
-2. Pick the first features, for example:
+1. Pick the first features, for example:
    - precise damage tracking: per-commit, per-surface damage, reported as events;
    - a controllable clock: frame callbacks and presentation times driven by the
      test instead of the 60 Hz timer, so frames are deterministic;
@@ -46,7 +44,7 @@ and move only what they need out of the way:
      damage;
    - input devices as explicit objects (seats, pointer, keyboard, touch), which
      touch, gestures and hotplug build on.
-3. For each, add the core API with tests, and move the agent behaviour it collides
+2. For each, add the core API with tests, and move the agent behaviour it collides
    with into the agent layer.
 
 Keep the MCP server and `examples/stdin.rs` working throughout: `cargo test` and
@@ -56,8 +54,6 @@ Keep the MCP server and `examples/stdin.rs` working throughout: `cargo test` and
 
 - One crate with modules, or a workspace (`tessera` + `agent-compositor`)? Modules
   first; a crate split only if the boundary proves stable.
-- How tests wait: driving the calloop loop themselves (as `tests/` do now) or a
-  harness helper that runs the loop until a predicate holds.
 - Whether the one-seat decision changes for the core: explicit seats make it
   possible, but toolkit multi-seat support is uneven (see DECISIONS.md).
 

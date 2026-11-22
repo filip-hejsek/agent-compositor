@@ -1,48 +1,31 @@
 //! The clipboard and the primary selection go both ways: clients paste what the
 //! compositor set, and the compositor reads what a client copied.
 
+mod common;
+
 use std::{
     fs::File,
     io::{Read, Write},
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::net::UnixStream,
-    },
-    sync::mpsc,
+    os::fd::{AsFd, OwnedFd},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use agent_compositor::{ClipboardError, Event, Selection, Tessera, read_clipboard};
-use smithay::reexports::{
-    calloop::EventLoop,
-    rustix::pipe::{PipeFlags, pipe_with},
-    wayland_server::Display,
-};
-use wayland_client::{
-    Connection, Dispatch, QueueHandle, delegate_noop, event_created_child,
-    globals::{GlobalListContents, registry_queue_init},
-    protocol::{
-        wl_compositor::WlCompositor,
-        wl_data_device::{self, WlDataDevice},
-        wl_data_device_manager::WlDataDeviceManager,
-        wl_data_offer::WlDataOffer,
-        wl_data_source::{self, WlDataSource},
-        wl_registry::WlRegistry,
-        wl_seat::WlSeat,
-        wl_surface::WlSurface,
-    },
+use agent_compositor::{ClipboardError, Selection, read_clipboard};
+use common::{Harness, Received, TestClient};
+use smithay::reexports::rustix::pipe::{PipeFlags, pipe_with};
+use wayland_client::protocol::{
+    wl_data_device::{self, WlDataDevice},
+    wl_data_device_manager::WlDataDeviceManager,
+    wl_data_offer::{self, WlDataOffer},
+    wl_data_source,
+    wl_seat::WlSeat,
 };
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
     zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
     zwp_primary_selection_offer_v1::{self, ZwpPrimarySelectionOfferV1},
-    zwp_primary_selection_source_v1::{self, ZwpPrimarySelectionSourceV1},
-};
-use wayland_protocols::xdg::shell::client::{
-    xdg_surface::{self, XdgSurface},
-    xdg_toplevel::XdgToplevel,
-    xdg_wm_base::{self, XdgWmBase},
+    zwp_primary_selection_source_v1,
 };
 
 /// Large enough to need several reads and writes.
@@ -61,146 +44,53 @@ fn primary_selection_both_ways() {
 }
 
 fn both_ways(selection: Selection) {
-    let mut event_loop = EventLoop::try_new().unwrap();
-    let display = Display::new().unwrap();
-    let mut state = Tessera::new(&mut event_loop, display, Default::default());
+    let mut harness = Harness::new();
+    let mut client = harness.connect();
+    let seat: WlSeat = client.bind(1..=7);
+    let device = Device::new(&client, &seat, selection);
+    let window = harness.create_window(&mut client);
 
-    let (server_end, client_end) = UnixStream::pair().unwrap();
-    state.insert_client(server_end).unwrap();
-
-    let (step_sender, steps) = mpsc::channel();
-    let (go_sender, go) = mpsc::channel();
-    let client = thread::spawn(move || run_client(client_end, selection, &step_sender, &go));
-
-    let mut window = None;
-    let mut step = 0;
-    let mut reader = None;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !client.is_finished() {
-        assert!(Instant::now() < deadline, "timed out");
-        event_loop
-            .dispatch(Duration::from_millis(5), &mut state)
-            .unwrap();
-        state.refresh();
-        for event in state.take_events() {
-            if let Event::WindowCreated(id) = event {
-                window = Some(id);
-            }
-        }
-        if steps.try_recv().is_err() {
-            continue;
-        }
-        step += 1;
-        match step {
-            // The window exists: focus it and put text on the selection
-            1 => {
-                state.focus_window(window.expect("no window")).unwrap();
-                state.set_clipboard(selection, "set by the compositor");
-            }
-            // The client set the selection: read it, while the loop keeps running
-            2 => {
-                // The other selection stays empty
-                let other = match selection {
-                    Selection::Clipboard => Selection::Primary,
-                    Selection::Primary => Selection::Clipboard,
-                };
-                assert!(matches!(
-                    state.request_clipboard(other),
-                    Err(ClipboardError::Empty(_))
-                ));
-                let fd = state.request_clipboard(selection).unwrap();
-                reader = Some(thread::spawn(move || {
-                    read_clipboard(fd, usize::MAX, Duration::from_secs(5))
-                }));
-            }
-            _ => unreachable!(),
-        }
-        let _ = go_sender.send(());
-    }
-    let pasted = client.join().unwrap();
-    assert_eq!(pasted, "set by the compositor");
-
-    let copied = reader.expect("no read").join().unwrap().unwrap();
-    assert_eq!(copied.text, client_text());
-    assert!(!copied.truncated && !copied.lossy);
-}
-
-/// Pastes the compositor's selection and returns it, then copies `client_text()`.
-fn run_client(
-    socket: UnixStream,
-    selection: Selection,
-    steps: &mpsc::Sender<()>,
-    go: &mpsc::Receiver<()>,
-) -> String {
-    let connection = Connection::from_socket(socket).unwrap();
-    let (globals, mut queue) = registry_queue_init::<Client>(&connection).unwrap();
-    let qh = queue.handle();
-    let compositor: WlCompositor = globals.bind(&qh, 1..=6, ()).unwrap();
-    let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
-    let seat: WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
-    let device = match selection {
-        Selection::Clipboard => {
-            let manager: WlDataDeviceManager = globals.bind(&qh, 1..=3, ()).unwrap();
-            Device::Data(manager.get_data_device(&seat, &qh, ()), manager)
-        }
-        Selection::Primary => {
-            let manager: ZwpPrimarySelectionDeviceManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
-            Device::Primary(manager.get_device(&seat, &qh, ()), manager)
-        }
-    };
-    let mut client = Client::default();
-
-    let surface = compositor.create_surface(&qh, ());
-    let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
-    let _toplevel = xdg_surface.get_toplevel(&qh, ());
-    surface.commit();
-    queue.roundtrip(&mut client).unwrap();
-    steps.send(()).unwrap();
-    go.recv().unwrap();
-
-    // Focused, so the compositor's selection is offered
-    queue.roundtrip(&mut client).unwrap();
-    assert!(
-        client
-            .offered
-            .iter()
-            .any(|t| t == "text/plain;charset=utf-8")
-    );
+    // Focused, the client is offered the compositor's selection, and pastes it
+    harness.state.focus_window(window.id).unwrap();
+    harness
+        .state
+        .set_clipboard(selection, "set by the compositor");
+    harness.roundtrip(&mut client);
+    let (offer, mime_types) = selection_offer(&mut client);
+    assert!(mime_types.iter().any(|t| t == "text/plain;charset=utf-8"));
     let (read, write) = pipe_with(PipeFlags::CLOEXEC).unwrap();
-    let mime_type = "text/plain;charset=utf-8".to_owned();
-    match client.selection.clone().expect("no selection offered") {
-        Offer::Data(offer) => offer.receive(mime_type, write.as_fd()),
-        Offer::Primary(offer) => offer.receive(mime_type, write.as_fd()),
-    }
+    offer.receive("text/plain;charset=utf-8".to_owned(), write.as_fd());
     drop(write);
-    connection.flush().unwrap();
+    harness.roundtrip(&mut client);
     let mut pasted = String::new();
     File::from(read).read_to_string(&mut pasted).unwrap();
+    assert_eq!(pasted, "set by the compositor");
 
-    let mime_type = "text/plain".to_owned();
-    match &device {
-        Device::Data(device, manager) => {
-            let source = manager.create_data_source(&qh, ());
-            source.offer(mime_type);
-            device.set_selection(Some(&source), 0);
-        }
-        Device::Primary(device, manager) => {
-            let source = manager.create_source(&qh, ());
-            source.offer(mime_type);
-            device.set_selection(Some(&source), 0);
-        }
-    }
-    queue.roundtrip(&mut client).unwrap();
-    steps.send(()).unwrap();
-    go.recv().unwrap();
-
-    while client.send_to.is_none() {
-        queue.blocking_dispatch(&mut client).unwrap();
-    }
-    let (mime_type, fd) = client.send_to.take().unwrap();
+    // The client copies, and the compositor reads it while the client writes
+    device.copy(&client, "text/plain");
+    harness.roundtrip(&mut client);
+    let other = match selection {
+        Selection::Clipboard => Selection::Primary,
+        Selection::Primary => Selection::Clipboard,
+    };
+    assert!(matches!(
+        harness.state.request_clipboard(other),
+        Err(ClipboardError::Empty(_))
+    ));
+    let fd = harness.state.request_clipboard(selection).unwrap();
+    let reader = thread::spawn(move || read_clipboard(fd, usize::MAX, Duration::from_secs(5)));
+    let mut send = None;
+    harness.wait_for_client(&mut client, |_, client| {
+        send = send.take().or_else(|| send_request(client));
+        send.is_some()
+    });
+    let (mime_type, fd) = send.unwrap();
     assert_eq!(mime_type, "text/plain");
     File::from(fd).write_all(client_text().as_bytes()).unwrap();
-    pasted
+
+    let copied = reader.join().unwrap().unwrap();
+    assert_eq!(copied.text, client_text());
+    assert!(!copied.truncated && !copied.lossy);
 }
 
 enum Device {
@@ -211,170 +101,95 @@ enum Device {
     ),
 }
 
-#[derive(Clone)]
+impl Device {
+    fn new(client: &TestClient, seat: &WlSeat, selection: Selection) -> Self {
+        let qh = &client.qh;
+        match selection {
+            Selection::Clipboard => {
+                let manager: WlDataDeviceManager = client.bind(1..=3);
+                Self::Data(manager.get_data_device(seat, qh, ()), manager)
+            }
+            Selection::Primary => {
+                let manager: ZwpPrimarySelectionDeviceManagerV1 = client.bind(1..=1);
+                Self::Primary(manager.get_device(seat, qh, ()), manager)
+            }
+        }
+    }
+
+    /// Sets the selection to a new source offering `mime_type`.
+    fn copy(&self, client: &TestClient, mime_type: &str) {
+        let qh = &client.qh;
+        match self {
+            Self::Data(device, manager) => {
+                let source = manager.create_data_source(qh, ());
+                source.offer(mime_type.to_owned());
+                device.set_selection(Some(&source), 0);
+            }
+            Self::Primary(device, manager) => {
+                let source = manager.create_source(qh, ());
+                source.offer(mime_type.to_owned());
+                device.set_selection(Some(&source), 0);
+            }
+        }
+    }
+}
+
 enum Offer {
     Data(WlDataOffer),
     Primary(ZwpPrimarySelectionOfferV1),
 }
 
-#[derive(Default)]
-struct Client {
-    /// MIME types of the latest offer.
-    offered: Vec<String>,
-    selection: Option<Offer>,
-    /// A request to write our selection.
-    send_to: Option<(String, OwnedFd)>,
-}
-
-impl Dispatch<WlDataDevice, ()> for Client {
-    fn event(
-        client: &mut Self,
-        _: &WlDataDevice,
-        event: wl_data_device::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            wl_data_device::Event::DataOffer { .. } => client.offered.clear(),
-            wl_data_device::Event::Selection { id } => client.selection = id.map(Offer::Data),
-            _ => {}
-        }
-    }
-
-    event_created_child!(Client, WlDataDevice, [
-        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
-    ]);
-}
-
-impl Dispatch<WlDataOffer, ()> for Client {
-    fn event(
-        client: &mut Self,
-        _: &WlDataOffer,
-        event: wayland_client::protocol::wl_data_offer::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wayland_client::protocol::wl_data_offer::Event::Offer { mime_type } = event {
-            client.offered.push(mime_type);
+impl Offer {
+    fn receive(&self, mime_type: String, fd: std::os::fd::BorrowedFd<'_>) {
+        match self {
+            Self::Data(offer) => offer.receive(mime_type, fd),
+            Self::Primary(offer) => offer.receive(mime_type, fd),
         }
     }
 }
 
-impl Dispatch<WlDataSource, ()> for Client {
-    fn event(
-        client: &mut Self,
-        _: &WlDataSource,
-        event: wl_data_source::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_data_source::Event::Send { mime_type, fd } = event {
-            client.send_to = Some((mime_type, fd));
-        }
-    }
-}
-
-impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for Client {
-    fn event(
-        client: &mut Self,
-        _: &ZwpPrimarySelectionDeviceV1,
-        event: zwp_primary_selection_device_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            zwp_primary_selection_device_v1::Event::DataOffer { .. } => client.offered.clear(),
-            zwp_primary_selection_device_v1::Event::Selection { id } => {
-                client.selection = id.map(Offer::Primary);
+/// The latest selection the client was offered, with its MIME types.
+fn selection_offer(client: &mut TestClient) -> (Offer, Vec<String>) {
+    let received = client.take_received();
+    let offer = (received.iter().rev())
+        .find_map(|received| match received {
+            Received::DataDevice(_, wl_data_device::Event::Selection { id }) => {
+                id.clone().map(Offer::Data)
             }
-            _ => {}
-        }
-    }
-
-    event_created_child!(Client, ZwpPrimarySelectionDeviceV1, [
-        zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => (ZwpPrimarySelectionOfferV1, ()),
-    ]);
+            Received::PrimaryDevice(
+                _,
+                zwp_primary_selection_device_v1::Event::Selection { id },
+            ) => id.clone().map(Offer::Primary),
+            _ => None,
+        })
+        .expect("no selection offered");
+    let mime_types = (received.into_iter())
+        .filter_map(|received| match (received, &offer) {
+            (
+                Received::DataOffer(data_offer, wl_data_offer::Event::Offer { mime_type }),
+                Offer::Data(offer),
+            ) if data_offer == *offer => Some(mime_type),
+            (
+                Received::PrimaryOffer(
+                    primary_offer,
+                    zwp_primary_selection_offer_v1::Event::Offer { mime_type },
+                ),
+                Offer::Primary(offer),
+            ) if primary_offer == *offer => Some(mime_type),
+            _ => None,
+        })
+        .collect();
+    (offer, mime_types)
 }
 
-impl Dispatch<ZwpPrimarySelectionOfferV1, ()> for Client {
-    fn event(
-        client: &mut Self,
-        _: &ZwpPrimarySelectionOfferV1,
-        event: zwp_primary_selection_offer_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let zwp_primary_selection_offer_v1::Event::Offer { mime_type } = event {
-            client.offered.push(mime_type);
-        }
-    }
+/// A request the client received to write its selection, if any.
+fn send_request(client: &mut TestClient) -> Option<(String, OwnedFd)> {
+    (client.take_received().into_iter()).find_map(|received| match received {
+        Received::DataSource(_, wl_data_source::Event::Send { mime_type, fd })
+        | Received::PrimarySource(
+            _,
+            zwp_primary_selection_source_v1::Event::Send { mime_type, fd },
+        ) => Some((mime_type, fd)),
+        _ => None,
+    })
 }
-
-impl Dispatch<ZwpPrimarySelectionSourceV1, ()> for Client {
-    fn event(
-        client: &mut Self,
-        _: &ZwpPrimarySelectionSourceV1,
-        event: zwp_primary_selection_source_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let zwp_primary_selection_source_v1::Event::Send { mime_type, fd } = event {
-            client.send_to = Some((mime_type, fd));
-        }
-    }
-}
-
-impl Dispatch<WlRegistry, GlobalListContents> for Client {
-    fn event(
-        _: &mut Self,
-        _: &WlRegistry,
-        _: <WlRegistry as wayland_client::Proxy>::Event,
-        _: &GlobalListContents,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<XdgWmBase, ()> for Client {
-    fn event(
-        _: &mut Self,
-        wm_base: &XdgWmBase,
-        event: xdg_wm_base::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let xdg_wm_base::Event::Ping { serial } = event {
-            wm_base.pong(serial);
-        }
-    }
-}
-
-impl Dispatch<XdgSurface, ()> for Client {
-    fn event(
-        _: &mut Self,
-        xdg_surface: &XdgSurface,
-        event: xdg_surface::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let xdg_surface::Event::Configure { serial } = event {
-            xdg_surface.ack_configure(serial);
-        }
-    }
-}
-
-delegate_noop!(Client: ignore WlCompositor);
-delegate_noop!(Client: ignore WlSurface);
-delegate_noop!(Client: ignore WlSeat);
-delegate_noop!(Client: ignore WlDataDeviceManager);
-delegate_noop!(Client: ignore ZwpPrimarySelectionDeviceManagerV1);
-delegate_noop!(Client: ignore XdgToplevel);
