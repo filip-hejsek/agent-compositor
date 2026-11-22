@@ -7,6 +7,7 @@ has detailed instructions in [tasks/](tasks/README.md).
 ## Tasks
 
 9. [Accessibility tree (spike)](tasks/09-accessibility-tree.md)
+10. [Core API for testing](tasks/10-core-api.md)
 
 ## Input
 
