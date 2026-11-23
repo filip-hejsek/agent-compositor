@@ -26,7 +26,8 @@ and move only what they need out of the way. Tests use the harness in
 `tests/common/` (see DECISIONS.md); extend it with the interfaces they need.
 
 1. Pick the first features, for example:
-   - precise damage tracking: per-commit, per-surface damage, reported as events;
+   - precise damage tracking: per-commit, per-surface damage, reported as events
+     (done: `Event::Committed`);
    - a controllable clock: frame callbacks and presentation times driven by the
      test instead of the 60 Hz timer, so frames are deterministic (frame callbacks
      done: `FrameClock::Manual`; presentation times need `wp_presentation`, which

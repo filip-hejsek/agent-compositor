@@ -26,6 +26,7 @@ pub mod agent;
 mod apps;
 mod clients;
 mod clipboard;
+mod commits;
 mod config;
 mod handlers;
 mod input;
@@ -40,6 +41,7 @@ mod state;
 
 pub use clients::{ClientId, ClientInfo, ClientState};
 pub use clipboard::{ClipboardError, ClipboardText, Selection, read_clipboard};
+pub use commits::{BufferChange, Commit, Damage, SurfaceBuffer, SurfaceRole};
 pub use config::{Config, FrameClock};
 pub use input::{InputError, KeyOnKeyboard, MouseButton, check_text};
 pub use manage::WindowError;

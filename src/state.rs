@@ -32,7 +32,7 @@ use smithay::{
     },
 };
 
-use crate::{ClientId, Config, FrameClock};
+use crate::{ClientId, Commit, Config, FrameClock};
 
 /// Identifies a toplevel window. IDs are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,6 +55,9 @@ pub enum Event {
     WindowDestroyed(WindowId),
     /// An app started with [`Tessera::spawn`] exited.
     AppExited { pid: u32, status: ExitStatus },
+    /// A surface's commit was applied. Only reported once turned on with
+    /// [`Tessera::report_commits`].
+    Committed(Commit),
 }
 
 /// How often a window has drawn, counting commits on all its surfaces: the toplevel,
@@ -101,6 +104,8 @@ pub struct Tessera {
     next_window_id: u64,
     pub(crate) next_client_id: u64,
     pub(crate) events: Vec<Event>,
+    /// Whether commits are reported as [`Event::Committed`].
+    pub(crate) report_commits: bool,
     /// Created on first use, since it is only needed for screenshots.
     pub(crate) renderer: Option<PixmanRenderer>,
     /// The window the pointer is in, and where, relative to the window geometry.
@@ -221,6 +226,7 @@ impl Tessera {
             next_window_id: 1,
             next_client_id: 1,
             events: Vec::new(),
+            report_commits: false,
             renderer: None,
             pointer_location: None,
             commits: HashMap::new(),
@@ -328,13 +334,7 @@ impl Tessera {
 
     /// Counts a commit on a surface for the window it belongs to, if any.
     pub(crate) fn record_commit(&mut self, surface: &WlSurface) {
-        let root = self.window_root_surface(surface);
-        let Some(id) = self
-            .windows
-            .iter()
-            .find(|w| w.toplevel().unwrap().wl_surface() == &root)
-            .map(window_id)
-        else {
+        let Some(id) = self.window_of_surface(surface) else {
             return;
         };
         let commits = self.commits.entry(id).or_insert(Commits {
@@ -343,6 +343,16 @@ impl Tessera {
         });
         commits.count += 1;
         commits.last = Some(Instant::now());
+    }
+
+    /// The window a surface belongs to: as its toplevel, or as a subsurface or
+    /// (nested) popup of it.
+    pub(crate) fn window_of_surface(&self, surface: &WlSurface) -> Option<WindowId> {
+        let root = self.window_root_surface(surface);
+        self.windows
+            .iter()
+            .find(|w| w.toplevel().unwrap().wl_surface() == &root)
+            .map(window_id)
     }
 
     /// The toplevel surface a surface belongs to, through subsurfaces and (nested)

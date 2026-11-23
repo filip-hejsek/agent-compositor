@@ -26,6 +26,10 @@ impl CompositorHandler for Tessera {
         &client.get_data::<ClientState>().unwrap().compositor_state
     }
 
+    fn new_surface(&mut self, surface: &WlSurface) {
+        Tessera::watch_commits(surface);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         if !is_sync_subsurface(surface) {
@@ -44,10 +48,11 @@ impl CompositorHandler for Tessera {
 
         xdg_shell::handle_commit(&mut self.popups, &self.windows, &mut self.events, surface);
 
-        // A synchronized subsurface's state is applied, and counted, when its parent
-        // commits
+        // A synchronized subsurface's state is applied, and counted and reported, when
+        // its parent's is
         if !is_sync_subsurface(surface) {
             self.record_commit(surface);
+            self.report_applied_commits(surface);
         }
     }
 }

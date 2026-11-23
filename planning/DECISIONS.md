@@ -39,7 +39,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `app_exit()`, `app_window()`, `insert_client()`, `clients()`, `set_clipboard()`,
   `request_clipboard()`, `take_events()`, `window_info()`, `commits()`,
   `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
-  `refresh()`, `now()`, `advance_clock()`, `send_frames()`, and the input methods
+  `refresh()`, `now()`, `advance_clock()`, `send_frames()`, `report_commits()`, and
+  the input methods
   (`focus_window()`, `pointer_move()`,
   `pointer_button()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
   server, `examples/stdin.rs`, the tests) are built only on that API.
@@ -102,6 +103,21 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - `WindowCreated` is reported at the window's first commit, not when the toplevel is
   created, so that its title and app ID are already known. Windows that never commit
   are never announced, and neither is their destruction.
+- Commits can be reported as events (`Event::Committed`, a `Commit` each), for tests
+  of what apps draw. Off by default (`Tessera::report_commits`), since drivers that
+  don't care would get an event per frame of every window; in the event stream,
+  rather than a queue of their own, so they stay in order with window events. A
+  commit is reported when its state is applied: synchronized subsurfaces' commits
+  when the parent's is, merged into one report per surface, the root first and
+  then its subsurfaces, breadth first. Each report has the surface (the
+  server-side `WlSurface`; tests match it to theirs by protocol ID), its role, its
+  window (`None` for cursors and surfaces without a role), whether a buffer was
+  attached or removed, the buffer the surface then has (size, scale, transform),
+  the damage exactly as sent, both kinds in order, and the clock's time.
+  `Commit::surface_damage` converts it to surface coordinates. The damage is read
+  from the pending state in a pre-commit hook, so a report has exactly its own
+  commit's damage: Smithay keeps damage sent without a buffer in the current state
+  until the next buffer, so reading that would repeat it.
 
 ## Rendering and screenshots
 
