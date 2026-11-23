@@ -28,6 +28,9 @@ cargo test
 RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps
 ```
 
+The tests open Wayland sockets in `XDG_RUNTIME_DIR`, so it must be set to a short
+existing directory; without it every compositor test panics in `Tessera::new`.
+
 ## Style
 
 - Commits: short imperative subject line; add a body only when the why
