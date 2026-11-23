@@ -14,7 +14,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   simulate conditions (input devices, protocols, timing) and to capture everything
   an app outputs, more than the streamlined MCP tools give. Such features are built
   into Tessera first and tested with in-process Rust tests (`tests/`); an agent
-  interface for them waits until it's clear what agents need (see TODO.md, task 10).
+  interface for them waits until it's clear what agents need (see TODO.md).
   Fully automated tests are not the focus, but features that also serve them are
   welcome.
 - End-to-end tests are Python scripts in `testing/` (an MCP client and test apps),
@@ -44,7 +44,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (`focus_window()`, `pointer_move()`,
   `pointer_button()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
   server, `examples/stdin.rs`, the tests) are built only on that API.
-- Tessera is split from the agent policy built on it (task 10). The core is exact
+- Tessera is split from the agent policy built on it. The core is exact
   and unopinionated: positions in logical coordinates relative to the window
   geometry, input sent as asked (pressing a pressed button sends a second press),
   screenshots at full resolution (the output's scale), sizes in logical pixels. The
@@ -57,7 +57,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `resize_window` in pixels, clamped to the output. The decisions about these
   below are the agent layer's. Settling stays in the MCP layer: it is async polling
   on the server's runtime, while the agent layer is synchronous on the compositor
-  thread.
+  thread. The core API isn't designed up front: it grows with the features tests
+  need (commit reports, recording, the manual clock so far), which move agent
+  behaviour they collide with into the agent layer.
 - `Agent` owns the `Tessera` and is the event loop's data (`EventLoop<Agent>`):
   `Tessera::new` takes any loop whose data borrows as a `Tessera` (`BorrowMut`), so
   tests and the stdin example keep `EventLoop<Tessera>`. Core methods are reached
