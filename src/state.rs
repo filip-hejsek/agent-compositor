@@ -20,7 +20,7 @@ use smithay::{
         },
         wayland_server::{Display, DisplayHandle, protocol::wl_surface::WlSurface},
     },
-    utils::{Logical, Physical, Point, Size},
+    utils::{Clock, Logical, Monotonic, Physical, Point, Size},
     wayland::{
         compositor::{CompositorState, get_parent, with_states},
         output::OutputManagerState,
@@ -32,7 +32,7 @@ use smithay::{
     },
 };
 
-use crate::{ClientId, Config};
+use crate::{ClientId, Config, FrameClock};
 
 /// Identifies a toplevel window. IDs are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,7 +87,6 @@ pub struct WindowInfo {
 }
 
 pub struct Tessera {
-    pub start_time: std::time::Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
@@ -97,6 +96,8 @@ pub struct Tessera {
     pub output: Output,
     pub loop_signal: LoopSignal,
 
+    /// The manual clock's time, or `None` if the clock is the system's.
+    manual_clock: Option<Duration>,
     next_window_id: u64,
     pub(crate) next_client_id: u64,
     pub(crate) events: Vec<Event>,
@@ -133,8 +134,6 @@ impl Tessera {
         display: Display<Self>,
         config: Config,
     ) -> Self {
-        let start_time = std::time::Instant::now();
-
         let dh = display.handle();
 
         // Here we initialize implementations of some wayland protocols
@@ -184,15 +183,21 @@ impl Tessera {
         let loop_signal = event_loop.get_signal();
 
         // Tell clients when to draw, as if the output were refreshing on its own
-        let refresh = output.current_mode().map_or(60_000, |mode| mode.refresh);
-        let frame_interval = Duration::from_secs_f64(1000.0 / refresh as f64);
-        event_loop
-            .handle()
-            .insert_source(Timer::immediate(), move |_, _, state: &mut D| {
-                state.borrow_mut().send_frames();
-                TimeoutAction::ToDuration(frame_interval)
-            })
-            .expect("Failed to init the frame timer.");
+        let manual_clock = match config.frame_clock {
+            FrameClock::Timer => {
+                let refresh = output.current_mode().map_or(60_000, |mode| mode.refresh);
+                let frame_interval = Duration::from_secs_f64(1000.0 / refresh as f64);
+                event_loop
+                    .handle()
+                    .insert_source(Timer::immediate(), move |_, _, state: &mut D| {
+                        state.borrow_mut().send_frames();
+                        TimeoutAction::ToDuration(frame_interval)
+                    })
+                    .expect("Failed to init the frame timer.");
+                None
+            }
+            FrameClock::Manual => Some(Duration::ZERO),
+        };
 
         // Threads waiting for started apps report their exits here
         let (exit_sender, exit_channel) = channel::channel();
@@ -206,13 +211,13 @@ impl Tessera {
             .expect("Failed to init the exit channel.");
 
         Self {
-            start_time,
             display_handle: dh,
 
             windows: Vec::new(),
             output,
             loop_signal,
             socket_name,
+            manual_clock,
             next_window_id: 1,
             next_client_id: 1,
             events: Vec::new(),
@@ -245,14 +250,37 @@ impl Tessera {
         let _ = self.display_handle.flush_clients();
     }
 
-    /// Sends frame callbacks to all windows, so clients know they can draw.
-    fn send_frames(&self) {
-        let time = self.start_time.elapsed();
+    /// Sends frame callbacks to all windows, at the clock's time, so clients know
+    /// they can draw. With [`FrameClock::Timer`], a timer does it at the output's
+    /// refresh rate.
+    pub fn send_frames(&mut self) {
+        let time = self.now();
         for window in &self.windows {
             window.send_frame(&self.output, time, Some(Duration::ZERO), |_, _| {
                 Some(self.output.clone())
             });
         }
+    }
+
+    /// The compositor's clock: the system's monotonic clock (`CLOCK_MONOTONIC`), or with
+    /// [`FrameClock::Manual`] the time since the start set with
+    /// [`Tessera::advance_clock`]. Frame callbacks and input events carry this time,
+    /// in milliseconds (or microseconds) and wrapped to 32 bits, as Wayland has it.
+    pub fn now(&self) -> Duration {
+        self.manual_clock
+            .unwrap_or_else(|| Clock::<Monotonic>::new().now().into())
+    }
+
+    /// Moves the manual clock forward by `by`. Clients notice only at the next frame
+    /// callbacks ([`Tessera::send_frames`]) or input event.
+    ///
+    /// # Panics
+    ///
+    /// If the clock is the system's ([`FrameClock::Timer`]).
+    pub fn advance_clock(&mut self, by: Duration) {
+        let clock =
+            (self.manual_clock.as_mut()).expect("the clock isn't manual (FrameClock::Timer)");
+        *clock += by;
     }
 
     /// Returns the events that happened since the last call, oldest first.

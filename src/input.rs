@@ -262,9 +262,9 @@ impl Tessera {
         })
     }
 
-    /// The time for an input event.
+    /// The time for an input event: the compositor's clock.
     fn input_time(&self) -> InputTime {
-        InputTime::now()
+        InputTime::from_micros(self.now().as_micros() as u64)
     }
 }
 

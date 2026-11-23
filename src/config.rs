@@ -11,14 +11,17 @@ pub struct Config {
     /// at. Only integer scales: fractional ones would need `wp_fractional_scale_v1`
     /// and `wp_viewporter`.
     pub scale: i32,
+    /// When windows are told to draw, and what the compositor's clock shows.
+    pub frame_clock: FrameClock,
 }
 
 impl Default for Config {
-    /// A 1280×720 output at scale 1.
+    /// A 1280×720 output at scale 1, with frames on a timer ([`FrameClock::Timer`]).
     fn default() -> Self {
         Self {
             output_size: (1280, 720).into(),
             scale: 1,
+            frame_clock: FrameClock::Timer,
         }
     }
 }
@@ -28,4 +31,20 @@ impl Config {
     pub fn pixel_size(&self) -> Size<i32, Physical> {
         self.output_size.to_physical(self.scale)
     }
+}
+
+/// How the compositor's clock ([`Tessera::now`](crate::Tessera::now)) runs, and when
+/// windows get frame callbacks. Frame callbacks and input events carry the clock's
+/// time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameClock {
+    /// Frame callbacks go to all windows on a timer at the output's refresh rate
+    /// (60 Hz), as if a real screen were refreshing, and the clock is the system's
+    /// monotonic clock (`CLOCK_MONOTONIC`).
+    Timer,
+    /// Frame callbacks go out only when the driver calls
+    /// [`Tessera::send_frames`](crate::Tessera::send_frames), and the clock starts at
+    /// zero and moves only with [`Tessera::advance_clock`](crate::Tessera::advance_clock),
+    /// so that frames and times are the same on every run.
+    Manual,
 }

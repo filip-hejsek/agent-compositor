@@ -40,7 +40,7 @@ mod state;
 
 pub use clients::{ClientId, ClientInfo, ClientState};
 pub use clipboard::{ClipboardError, ClipboardText, Selection, read_clipboard};
-pub use config::Config;
+pub use config::{Config, FrameClock};
 pub use input::{InputError, KeyOnKeyboard, MouseButton, check_text};
 pub use manage::WindowError;
 pub use screenshot::{Screenshot, ScreenshotError};

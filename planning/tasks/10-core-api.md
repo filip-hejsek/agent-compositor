@@ -28,7 +28,9 @@ and move only what they need out of the way. Tests use the harness in
 1. Pick the first features, for example:
    - precise damage tracking: per-commit, per-surface damage, reported as events;
    - a controllable clock: frame callbacks and presentation times driven by the
-     test instead of the 60 Hz timer, so frames are deterministic;
+     test instead of the 60 Hz timer, so frames are deterministic (frame callbacks
+     done: `FrameClock::Manual`; presentation times need `wp_presentation`, which
+     isn't supported yet);
    - recording: a window's content after every commit (or every frame), with its
      damage;
    - input devices as explicit objects (seats, pointer, keyboard, touch), which

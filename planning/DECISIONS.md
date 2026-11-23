@@ -39,7 +39,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `app_exit()`, `app_window()`, `insert_client()`, `clients()`, `set_clipboard()`,
   `request_clipboard()`, `take_events()`, `window_info()`, `commits()`,
   `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
-  `refresh()`, and the input methods (`focus_window()`, `pointer_move()`,
+  `refresh()`, `now()`, `advance_clock()`, `send_frames()`, and the input methods
+  (`focus_window()`, `pointer_move()`,
   `pointer_button()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
   server, `examples/stdin.rs`, the tests) are built only on that API.
 - Tessera is split from the agent policy built on it (task 10). The core is exact
@@ -120,8 +121,17 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `screenshot_size`, `preview` and pointer mapping agree on one pixel space; core
   screenshots are always at full resolution.
 - Frame callbacks are sent to all windows on a timer at the output's refresh rate
-  (60 Hz), as if a real screen were refreshing. Sending them only on screenshots
-  left clients showing old content, for example after input.
+  (60 Hz), as if a real screen were refreshing (`FrameClock::Timer`, the default).
+  Sending them only on screenshots left clients showing old content, for example
+  after input.
+- For deterministic tests, `FrameClock::Manual` has no timer: frame callbacks go out
+  only on `Tessera::send_frames`, and the clock (`Tessera::now`) starts at zero and
+  moves only with `advance_clock`, which panics with the timer, rather than
+  returning an error nobody would check. Frame callbacks and input events carry the
+  clock's time; with the timer that is `CLOCK_MONOTONIC`, as libinput's event
+  times are, so both share a base. `Commits::last` stays a real `Instant`, since the MCP
+  server's settling waits in real time. The binary has no option for the manual
+  clock: apps need frames to draw.
 
 ## Input
 
