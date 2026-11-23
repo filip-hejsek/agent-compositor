@@ -161,6 +161,14 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   times are, so both share a base. `Commits::last` stays a real `Instant`, since the MCP
   server's settling waits in real time. The binary has no option for the manual
   clock: apps need frames to draw.
+- Presentation feedback (`wp_presentation`): each `send_frames` presents what was
+  committed since the previous frame, at the clock's time, as if the virtual
+  output showed it then. The sequence number counts `send_frames` calls; the
+  refresh is fixed (1/60 s) with the timer and unknown with the manual clock; no
+  flags (no vsync, hardware clock or zero copy). The clock is announced as
+  `CLOCK_MONOTONIC` for the manual clock too, since the protocol has no other
+  choice, so apps that compare presentation times with their own clock see manual
+  times far in the past.
 
 ## Input
 

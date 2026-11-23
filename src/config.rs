@@ -34,8 +34,9 @@ impl Config {
 }
 
 /// How the compositor's clock ([`Tessera::now`](crate::Tessera::now)) runs, and when
-/// windows get frame callbacks. Frame callbacks and input events carry the clock's
-/// time.
+/// windows get frame callbacks. Frame callbacks, presentation feedback
+/// (`wp_presentation`, which says the clock is `CLOCK_MONOTONIC`) and input events
+/// carry the clock's time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameClock {
     /// Frame callbacks go to all windows on a timer at the output's refresh rate
@@ -45,6 +46,7 @@ pub enum FrameClock {
     /// Frame callbacks go out only when the driver calls
     /// [`Tessera::send_frames`](crate::Tessera::send_frames), and the clock starts at
     /// zero and moves only with [`Tessera::advance_clock`](crate::Tessera::advance_clock),
-    /// so that frames and times are the same on every run.
+    /// so that frames and times are the same on every run. Apps that compare
+    /// presentation times with their own clock see them far in the past.
     Manual,
 }

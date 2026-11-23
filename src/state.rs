@@ -9,7 +9,10 @@ use std::{
 
 use smithay::{
     backend::renderer::pixman::PixmanRenderer,
-    desktop::{PopupManager, Window, find_popup_root_surface, space::SpaceElement},
+    desktop::{
+        PopupManager, Window, find_popup_root_surface, space::SpaceElement,
+        utils::OutputPresentationFeedback,
+    },
     input::{Seat, SeatState},
     output::Output,
     reexports::{
@@ -18,12 +21,14 @@ use smithay::{
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{Display, DisplayHandle, protocol::wl_surface::WlSurface},
     },
     utils::{Clock, Logical, Monotonic, Physical, Point, Size},
     wayland::{
         compositor::{CompositorState, get_parent, with_states},
         output::OutputManagerState,
+        presentation::{PresentationState, Refresh},
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::xdg::{XdgShellState, XdgToplevelSurfaceData},
         shm::ShmState,
@@ -104,6 +109,10 @@ pub struct Tessera {
 
     /// The manual clock's time, or `None` if the clock is the system's.
     manual_clock: Option<Duration>,
+    /// How often the frame timer fires, if there is one.
+    frame_interval: Option<Duration>,
+    /// How many times frame callbacks were sent, for presentation feedback.
+    frames_sent: u64,
     next_window_id: u64,
     pub(crate) next_client_id: u64,
     pub(crate) events: Vec<Event>,
@@ -130,6 +139,7 @@ pub struct Tessera {
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
     pub activation_state: XdgActivationState,
+    pub presentation_state: PresentationState,
     pub popups: PopupManager,
 
     pub seat: Seat<Self>,
@@ -166,6 +176,9 @@ impl Tessera {
         // Started apps get activation tokens, to tell which windows are theirs
         let activation_state = XdgActivationState::new::<Self>(&dh);
 
+        // Clients can learn when their frames were shown, on the compositor's clock
+        let presentation_state = PresentationState::new::<Self>(&dh, libc::CLOCK_MONOTONIC as u32);
+
         // A seat is a group of keyboards, pointer and touch devices.
         // A seat typically has a pointer and maintains a keyboard focus and a pointer focus.
         let mut seat_state = SeatState::new();
@@ -193,7 +206,7 @@ impl Tessera {
         let loop_signal = event_loop.get_signal();
 
         // Tell clients when to draw, as if the output were refreshing on its own
-        let manual_clock = match config.frame_clock {
+        let (manual_clock, frame_interval) = match config.frame_clock {
             FrameClock::Timer => {
                 let refresh = output.current_mode().map_or(60_000, |mode| mode.refresh);
                 let frame_interval = Duration::from_secs_f64(1000.0 / refresh as f64);
@@ -204,9 +217,9 @@ impl Tessera {
                         TimeoutAction::ToDuration(frame_interval)
                     })
                     .expect("Failed to init the frame timer.");
-                None
+                (None, Some(frame_interval))
             }
-            FrameClock::Manual => Some(Duration::ZERO),
+            FrameClock::Manual => (Some(Duration::ZERO), None),
         };
 
         // Threads waiting for started apps report their exits here
@@ -228,6 +241,8 @@ impl Tessera {
             loop_signal,
             socket_name,
             manual_clock,
+            frame_interval,
+            frames_sent: 0,
             next_window_id: 1,
             next_client_id: 1,
             events: Vec::new(),
@@ -247,6 +262,7 @@ impl Tessera {
             data_device_state,
             primary_selection_state,
             activation_state,
+            presentation_state,
             popups,
             seat,
         }
@@ -263,15 +279,32 @@ impl Tessera {
     }
 
     /// Sends frame callbacks to all windows, at the clock's time, so clients know
-    /// they can draw. With [`FrameClock::Timer`], a timer does it at the output's
-    /// refresh rate.
+    /// they can draw, and tells clients that asked for presentation feedback that
+    /// what they committed since the previous frame was shown now. With
+    /// [`FrameClock::Timer`], a timer does it at the output's refresh rate.
     pub fn send_frames(&mut self) {
         let time = self.now();
+        self.frames_sent += 1;
+        let output = &self.output;
+        let mut presented = OutputPresentationFeedback::new(output);
         for window in &self.windows {
-            window.send_frame(&self.output, time, Some(Duration::ZERO), |_, _| {
-                Some(self.output.clone())
+            window.take_presentation_feedback(
+                &mut presented,
+                |_, _| Some(output.clone()),
+                |_, _| wp_presentation_feedback::Kind::empty(),
+            );
+            window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
             });
         }
+        // Frames come at a fixed rate only with the timer
+        let refresh = self.frame_interval.map_or(Refresh::Unknown, Refresh::Fixed);
+        presented.presented::<_, Monotonic>(
+            time,
+            refresh,
+            self.frames_sent,
+            wp_presentation_feedback::Kind::empty(),
+        );
     }
 
     /// The compositor's clock: the system's monotonic clock (`CLOCK_MONOTONIC`), or with
@@ -339,7 +372,7 @@ impl Tessera {
     }
 
     /// Counts a commit on a surface for the window it belongs to, if any.
-    pub(crate) fn record_commit(&mut self, surface: &WlSurface) {
+    pub(crate) fn count_commit(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of_surface(surface) else {
             return;
         };

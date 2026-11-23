@@ -1,5 +1,5 @@
-//! Frame callbacks: on a timer by default, and only when the test sends them with a
-//! manual clock, which input events are timed by too.
+//! Frame callbacks and presentation feedback: on a timer by default, and only when
+//! the test sends them with a manual clock, which input events are timed by too.
 
 mod common;
 
@@ -9,6 +9,10 @@ use agent_compositor::{Config, FrameClock, MouseButton};
 use common::{Harness, Received, TestClient, TestWindow};
 use smithay::backend::input::ButtonState;
 use wayland_client::protocol::{wl_callback, wl_pointer, wl_seat::WlSeat};
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::{self, WpPresentation},
+    wp_presentation_feedback,
+};
 
 /// Gives the window a buffer and asks for a frame callback.
 fn draw(client: &mut TestClient, window: &TestWindow) {
@@ -106,4 +110,64 @@ fn manual_clock_drives_frames_and_input_times() {
         })
         .collect();
     assert_eq!(times, [1033, 1033]);
+}
+
+#[test]
+fn presentation_times_follow_the_manual_clock() {
+    let config = Config {
+        frame_clock: FrameClock::Manual,
+        ..Default::default()
+    };
+    let mut harness = Harness::with_config(config);
+    let mut client = harness.connect();
+    let presentation: WpPresentation = client.bind(1..=1);
+    let window = harness.create_window(&mut client);
+    let clock = (client.take_received().into_iter()).find_map(|received| match received {
+        Received::Presentation(_, wp_presentation::Event::ClockId { clk_id }) => Some(clk_id),
+        _ => None,
+    });
+    assert_eq!(clock, Some(libc::CLOCK_MONOTONIC as u32));
+
+    let feedback = |client: &mut TestClient| {
+        presentation.feedback(&window.surface, &client.qh, ());
+        draw(client, &window);
+    };
+    let presented = |client: &mut TestClient| -> Vec<(u64, u32, u32)> {
+        (client.take_received().into_iter())
+            .filter_map(|received| match received {
+                Received::PresentationFeedback(
+                    _,
+                    wp_presentation_feedback::Event::Presented {
+                        tv_sec_lo,
+                        tv_nsec,
+                        refresh,
+                        seq_lo,
+                        ..
+                    },
+                ) => Some((
+                    u64::from(tv_sec_lo) * 1_000_000_000 + u64::from(tv_nsec),
+                    refresh,
+                    seq_lo,
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+
+    feedback(&mut client);
+    harness.roundtrip(&mut client);
+    assert_eq!(presented(&mut client), []);
+    harness.state.advance_clock(Duration::from_millis(1500));
+    harness.state.send_frames();
+    harness.roundtrip(&mut client);
+    // At the clock's time, the first frame, and no known refresh rate
+    assert_eq!(presented(&mut client), [(1_500_000_000, 0, 1)]);
+
+    harness.state.send_frames();
+    feedback(&mut client);
+    harness.roundtrip(&mut client);
+    harness.state.advance_clock(Duration::from_millis(16));
+    harness.state.send_frames();
+    harness.roundtrip(&mut client);
+    assert_eq!(presented(&mut client), [(1_516_000_000, 0, 3)]);
 }

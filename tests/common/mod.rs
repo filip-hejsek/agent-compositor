@@ -53,6 +53,9 @@ use wayland_client::{
     },
 };
 use wayland_protocols::{
+    wp::presentation_time::client::{
+        wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
+    },
     wp::primary_selection::zv1::client::{
         zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
         zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
@@ -455,6 +458,8 @@ record_events! {
     ];
     PrimaryOffer(ZwpPrimarySelectionOfferV1);
     PrimarySource(ZwpPrimarySelectionSourceV1);
+    Presentation(WpPresentation);
+    PresentationFeedback(WpPresentationFeedback);
     WmBase(XdgWmBase);
     XdgSurface(XdgSurface);
     Toplevel(XdgToplevel);
