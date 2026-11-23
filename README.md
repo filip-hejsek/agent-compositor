@@ -121,7 +121,10 @@ The compositor is a library, in three layers:
 - `Tessera`, the compositor itself, is exact and unopinionated, for testing GUI apps:
   positions in logical coordinates, input sent as asked, full-resolution screenshots.
   It runs on a calloop event loop and can be driven directly, as the tests in
-  `tests/` do.
+  `tests/` do. For tests it can report every commit with its damage
+  (`report_commits`), record a window as a frame after every commit that changed it
+  (`record_window`), and run on a manual clock that sends frame callbacks and
+  presentation feedback only when asked (`FrameClock::Manual`).
 - `agent::Agent` owns a `Tessera` and adds what an agent looking at screenshots
   needs: images scaled down to the limits, positions in screenshot pixels, and
   errors for input mistakes such as releasing a button that isn't pressed.

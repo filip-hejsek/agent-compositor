@@ -51,7 +51,7 @@ impl CompositorHandler for Tessera {
         // A synchronized subsurface's state is applied, and counted and reported, when
         // its parent's is
         if !is_sync_subsurface(surface) {
-            self.record_commit(surface);
+            self.count_commit(surface);
             self.report_applied_commits(surface);
             self.record_frame(surface);
         }

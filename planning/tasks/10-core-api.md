@@ -29,9 +29,8 @@ and move only what they need out of the way. Tests use the harness in
    - precise damage tracking: per-commit, per-surface damage, reported as events
      (done: `Event::Committed`);
    - a controllable clock: frame callbacks and presentation times driven by the
-     test instead of the 60 Hz timer, so frames are deterministic (frame callbacks
-     done: `FrameClock::Manual`; presentation times need `wp_presentation`, which
-     isn't supported yet);
+     test instead of the 60 Hz timer, so frames are deterministic (done:
+     `FrameClock::Manual`, with `wp_presentation`);
    - recording: a window's content after every commit (or every frame), with its
      damage (done: `Tessera::record_window`; changes without a commit, such as a
      popup destroyed, still wait for the next commit);
