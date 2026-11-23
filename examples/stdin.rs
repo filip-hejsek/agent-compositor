@@ -145,6 +145,8 @@ fn print_event(state: &Tessera, event: Event) {
             println!("window-title id={id} title={:?}", title.unwrap_or_default());
         }
         Event::WindowDestroyed(id) => println!("window-destroyed id={id}"),
+        // Not turned on
+        Event::Committed(_) => {}
         Event::AppExited { pid, status } => match (status.code(), status.signal()) {
             (Some(code), _) => println!("exited pid={pid} code={code}"),
             (None, Some(signal)) => println!("exited pid={pid} signal={signal}"),

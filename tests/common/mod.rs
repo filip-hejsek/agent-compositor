@@ -23,7 +23,7 @@ use std::{
 };
 
 use agent_compositor::{
-    Config, Event, Tessera, WindowId,
+    Commit, Config, Event, Tessera, WindowId,
     agent::{Agent, ImageLimits},
 };
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
@@ -47,6 +47,8 @@ use wayland_client::{
         wl_seat::WlSeat,
         wl_shm::{Format, WlShm},
         wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
 };
@@ -185,6 +187,20 @@ impl<S: BorrowMut<Tessera> + 'static> Harness<S> {
     /// Takes the events the compositor reported so far, oldest first.
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Takes the commits the compositor reported so far ([`Event::Committed`]),
+    /// oldest first, and leaves the other events.
+    pub fn take_commits(&mut self) -> Vec<Commit> {
+        let (commits, others) = (std::mem::take(&mut self.events).into_iter())
+            .partition::<Vec<_>, _>(|event| matches!(event, Event::Committed(_)));
+        self.events = others;
+        (commits.into_iter())
+            .map(|event| match event {
+                Event::Committed(commit) => commit,
+                _ => unreachable!(),
+            })
+            .collect()
     }
 
     /// Creates a toplevel window in `client`, commits it without a buffer and waits
@@ -449,6 +465,8 @@ record_events! {
 delegate_noop!(ClientState: WlCompositor);
 delegate_noop!(ClientState: WlRegion);
 delegate_noop!(ClientState: WlShmPool);
+delegate_noop!(ClientState: WlSubcompositor);
+delegate_noop!(ClientState: WlSubsurface);
 delegate_noop!(ClientState: WlDataDeviceManager);
 delegate_noop!(ClientState: ZwpPrimarySelectionDeviceManagerV1);
 delegate_noop!(ClientState: XdgPositioner);
