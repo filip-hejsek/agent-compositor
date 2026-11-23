@@ -53,6 +53,7 @@ impl CompositorHandler for Tessera {
         if !is_sync_subsurface(surface) {
             self.record_commit(surface);
             self.report_applied_commits(surface);
+            self.record_frame(surface);
         }
     }
 }

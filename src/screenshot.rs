@@ -4,7 +4,9 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            Bind, ExportMem, Offscreen, damage::OutputDamageTracker, pixman::PixmanRenderer,
+            Bind, ExportMem, Offscreen,
+            damage::OutputDamageTracker,
+            pixman::{PixmanRenderer, PixmanTarget},
         },
     },
     desktop::{PopupManager, Window},
@@ -14,6 +16,7 @@ use smithay::{
 use crate::{Tessera, WindowId, render::render_window};
 
 /// A rendered image of a window, or of part of one.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Screenshot {
     pub width: u32,
     pub height: u32,
@@ -21,7 +24,23 @@ pub struct Screenshot {
     pub pixels: Vec<u8>,
 }
 
+impl fmt::Debug for Screenshot {
+    /// The size, without the pixels.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Screenshot")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Screenshot {
+    /// The pixel at (x, y), as RGBA.
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let start = ((y * self.width + x) * 4) as usize;
+        self.pixels[start..start + 4].try_into().unwrap()
+    }
+
     pub fn write_png(&self, writer: impl Write) -> Result<(), png::EncodingError> {
         let mut encoder = png::Encoder::new(writer, self.width, self.height);
         encoder.set_color(png::ColorType::Rgba);
@@ -52,7 +71,7 @@ impl fmt::Display for ScreenshotError {
 
 impl Error for ScreenshotError {}
 
-fn render_error(err: impl fmt::Debug) -> ScreenshotError {
+pub(crate) fn render_error(err: impl fmt::Debug) -> ScreenshotError {
     ScreenshotError::Render(format!("{err:?}"))
 }
 
@@ -73,7 +92,10 @@ impl Tessera {
 
     /// What a screenshot of a window covers: [`screenshot_bounds`] clipped to the
     /// output, or `None` if that is empty or the window has no content yet.
-    fn clipped_screenshot_bounds(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+    pub(crate) fn clipped_screenshot_bounds(
+        &self,
+        window: &Window,
+    ) -> Option<Rectangle<i32, Logical>> {
         if window.bbox().is_empty() {
             return None;
         }
@@ -83,7 +105,7 @@ impl Tessera {
     }
 
     /// A logical size in pixels, at the output's scale.
-    fn to_pixels(&self, size: Size<i32, Logical>) -> Size<i32, Physical> {
+    pub(crate) fn to_pixels(&self, size: Size<i32, Logical>) -> Size<i32, Physical> {
         let scale = self.output.current_scale().fractional_scale();
         size.to_f64().to_physical(scale).to_i32_round()
     }
@@ -122,12 +144,7 @@ impl Tessera {
         let size = self.to_pixels(bounds.size);
         let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
 
-        let renderer = match &mut self.renderer {
-            Some(renderer) => renderer,
-            None => self
-                .renderer
-                .insert(PixmanRenderer::new().map_err(render_error)?),
-        };
+        let renderer = renderer(&mut self.renderer)?;
         let mut image = renderer
             .create_buffer(Fourcc::Abgr8888, buffer_size)
             .map_err(render_error)?;
@@ -140,28 +157,11 @@ impl Tessera {
             renderer,
             &mut framebuffer,
             &mut damage_tracker,
+            0,
         )
         .map_err(render_error)?;
         result.sync.wait().map_err(render_error)?;
-
-        let mapping = renderer
-            .copy_framebuffer(
-                &framebuffer,
-                Rectangle::from_size(buffer_size),
-                Fourcc::Abgr8888,
-            )
-            .map_err(render_error)?;
-        // Abgr8888 is R, G, B, A in memory order (little endian packing)
-        let pixels = renderer
-            .map_texture(&mapping)
-            .map_err(render_error)?
-            .to_vec();
-
-        Ok(Screenshot {
-            width: size.w as u32,
-            height: size.h as u32,
-            pixels,
-        })
+        read_pixels(renderer, &framebuffer, size)
     }
 }
 
@@ -187,4 +187,40 @@ pub(crate) fn unpremultiply(rgba: &mut [u8]) {
             }
         }
     }
+}
+
+/// The renderer in `slot`, created on first use.
+pub(crate) fn renderer(
+    slot: &mut Option<PixmanRenderer>,
+) -> Result<&mut PixmanRenderer, ScreenshotError> {
+    if slot.is_none() {
+        *slot = Some(PixmanRenderer::new().map_err(render_error)?);
+    }
+    Ok(slot.as_mut().unwrap())
+}
+
+/// The premultiplied pixels of a framebuffer of `size`.
+pub(crate) fn read_pixels(
+    renderer: &mut PixmanRenderer,
+    framebuffer: &PixmanTarget<'_>,
+    size: Size<i32, Physical>,
+) -> Result<Screenshot, ScreenshotError> {
+    let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
+    let mapping = renderer
+        .copy_framebuffer(
+            framebuffer,
+            Rectangle::from_size(buffer_size),
+            Fourcc::Abgr8888,
+        )
+        .map_err(render_error)?;
+    // Abgr8888 is R, G, B, A in memory order (little endian packing)
+    let pixels = renderer
+        .map_texture(&mapping)
+        .map_err(render_error)?
+        .to_vec();
+    Ok(Screenshot {
+        width: size.w as u32,
+        height: size.h as u32,
+        pixels,
+    })
 }

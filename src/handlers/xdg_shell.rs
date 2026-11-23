@@ -51,6 +51,7 @@ impl XdgShellHandler for Tessera {
             self.pointer_location = None;
         }
         self.commits.remove(&id);
+        self.recorders.remove(&id);
         self.forget_app_window(id);
         // Windows that never committed were never announced
         if surface.is_initial_configure_sent() {

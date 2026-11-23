@@ -39,8 +39,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `app_exit()`, `app_window()`, `insert_client()`, `clients()`, `set_clipboard()`,
   `request_clipboard()`, `take_events()`, `window_info()`, `commits()`,
   `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
-  `refresh()`, `now()`, `advance_clock()`, `send_frames()`, `report_commits()`, and
-  the input methods
+  `refresh()`, `now()`, `advance_clock()`, `send_frames()`, `report_commits()`,
+  `record_window()`, and the input methods
   (`focus_window()`, `pointer_move()`,
   `pointer_button()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
   server, `examples/stdin.rs`, the tests) are built only on that API.
@@ -118,6 +118,19 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   from the pending state in a pre-commit hook, so a report has exactly its own
   commit's damage: Smithay keeps damage sent without a buffer in the current state
   until the next buffer, so reading that would repeat it.
+- Windows can be recorded (`Tessera::record_window`): a frame (`Event::Frame`, after
+  the commit's `Committed` events) after every commit that changed what the window
+  shows, rendered in the commit handler, so commits in one batch of client requests
+  get a frame each; rendering at `refresh` was rejected, since it merges them. Each
+  recorded window keeps its own image and Smithay `OutputDamageTracker` (buffer age
+  1), so a frame redraws only what changed, as a compositor honouring damage would:
+  content an app changed without damaging it stays stale in the recording, which is
+  what tests of damage need, while screenshots render everything anew. A frame's
+  damage is the tracker's, in image pixels: the clients' damage where their
+  surfaces are, plus whole surfaces that appeared, moved, changed their stacking
+  (adding a subsurface above the toplevel damages the whole toplevel) or went away.
+  Frames are full images, not diffs, which is simplest for tests. Changes without a
+  commit (a popup or subsurface destroyed) show up at the next commit.
 
 ## Rendering and screenshots
 

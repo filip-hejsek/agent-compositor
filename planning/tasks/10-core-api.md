@@ -33,7 +33,8 @@ and move only what they need out of the way. Tests use the harness in
      done: `FrameClock::Manual`; presentation times need `wp_presentation`, which
      isn't supported yet);
    - recording: a window's content after every commit (or every frame), with its
-     damage;
+     damage (done: `Tessera::record_window`; changes without a commit, such as a
+     popup destroyed, still wait for the next commit);
    - input devices as explicit objects (seats, pointer, keyboard, touch), which
      touch, gestures and hotplug build on.
 2. For each, add the core API with tests, and move the agent behaviour it collides
