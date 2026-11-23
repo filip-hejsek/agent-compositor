@@ -32,7 +32,7 @@ use smithay::{
     },
 };
 
-use crate::{ClientId, Commit, Config, FrameClock};
+use crate::{ClientId, Commit, Config, Frame, FrameClock};
 
 /// Identifies a toplevel window. IDs are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,6 +58,9 @@ pub enum Event {
     /// A surface's commit was applied. Only reported once turned on with
     /// [`Tessera::report_commits`].
     Committed(Commit),
+    /// A window recorded with [`Tessera::record_window`] changed. Comes after the
+    /// commits that changed it.
+    Frame(Frame),
 }
 
 /// How often a window has drawn, counting commits on all its surfaces: the toplevel,
@@ -110,6 +113,8 @@ pub struct Tessera {
     pub(crate) renderer: Option<PixmanRenderer>,
     /// The window the pointer is in, and where, relative to the window geometry.
     pub(crate) pointer_location: Option<(WindowId, Point<f64, Logical>)>,
+    /// The windows being recorded.
+    pub(crate) recorders: HashMap<WindowId, crate::record::Recorder>,
     /// Commits of each window, for waiting until it has redrawn.
     pub(crate) commits: HashMap<WindowId, Commits>,
     /// Apps started with [`Tessera::spawn`].
@@ -229,6 +234,7 @@ impl Tessera {
             report_commits: false,
             renderer: None,
             pointer_location: None,
+            recorders: HashMap::new(),
             commits: HashMap::new(),
             apps: crate::apps::Apps::new(exit_sender),
             clipboard: Default::default(),

@@ -35,6 +35,7 @@ mod manage;
 pub mod mcp;
 
 mod output;
+mod record;
 mod render;
 mod screenshot;
 mod state;
@@ -45,5 +46,6 @@ pub use commits::{BufferChange, Commit, Damage, SurfaceBuffer, SurfaceRole};
 pub use config::{Config, FrameClock};
 pub use input::{InputError, KeyOnKeyboard, MouseButton, check_text};
 pub use manage::WindowError;
+pub use record::Frame;
 pub use screenshot::{Screenshot, ScreenshotError};
 pub use state::{Commits, Event, Tessera, WindowId, WindowInfo};

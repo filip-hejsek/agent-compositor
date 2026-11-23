@@ -219,8 +219,8 @@ fn log_event(state: &Tessera, event: &Event) {
             tracing::debug!(%id, ?title, "window title changed");
         }
         Event::WindowDestroyed(id) => tracing::info!(%id, "window destroyed"),
-        // Logged by the compositor; commits aren't reported to the MCP server
-        Event::AppExited { .. } | Event::Committed(_) => {}
+        // Logged by the compositor; commits and frames aren't turned on
+        Event::AppExited { .. } | Event::Committed(_) | Event::Frame(_) => {}
     }
 }
 
@@ -246,7 +246,7 @@ fn describe_event(state: &Tessera, event: &Event) -> Option<String> {
             }
             Some(line)
         }
-        Event::WindowTitleChanged(_) | Event::Committed(_) => None,
+        Event::WindowTitleChanged(_) | Event::Committed(_) | Event::Frame(_) => None,
         Event::WindowDestroyed(id) => Some(format!("Window {id} closed.")),
         Event::AppExited { pid, status } => {
             let mut line = format!("App exited: pid={pid}");
