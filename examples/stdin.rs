@@ -110,8 +110,7 @@ fn screenshot(state: &mut Tessera, args: &str) -> Result<(), String> {
 
     let screenshot = state
         .screenshot(id)
-        .map_err(|err| format!("window {id}: {err}"))?
-        .image;
+        .map_err(|err| format!("window {id}: {err}"))?;
     let file = File::create(path).map_err(|err| format!("cannot create {path:?}: {err}"))?;
     screenshot
         .write_png(BufWriter::new(file))

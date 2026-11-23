@@ -2,7 +2,7 @@
 
 use std::{error::Error, fmt};
 
-use smithay::utils::{Logical, Physical, Size};
+use smithay::utils::{Logical, Size};
 
 use crate::{Tessera, WindowId};
 
@@ -33,16 +33,13 @@ impl Tessera {
         Ok(())
     }
 
-    /// Asks a window to change its size to `size`, in screenshot pixels (at the
-    /// output's scale), clamped to the output. The app may ignore the request or
-    /// pick another size.
-    ///
-    /// Returns the size requested from the app, in pixels.
+    /// Asks a window to change its size to `size`, in logical pixels, by sending a
+    /// configure with it. The app may ignore the request or pick another size.
     pub fn resize_window(
         &mut self,
         id: WindowId,
-        size: Size<i32, Physical>,
-    ) -> Result<Size<i32, Physical>, WindowError> {
+        size: Size<i32, Logical>,
+    ) -> Result<(), WindowError> {
         if size.w < 1 || size.h < 1 {
             return Err(WindowError::TooSmall);
         }
@@ -52,15 +49,11 @@ impl Tessera {
             .toplevel()
             .unwrap()
             .clone();
-        let scale = self.output.current_scale().fractional_scale();
-        let max = crate::output::logical_rect(&self.output).size;
-        let logical: Size<i32, Logical> = size.to_f64().to_logical(scale).to_i32_round();
-        let logical = Size::from((logical.w.clamp(1, max.w), logical.h.clamp(1, max.h)));
-        toplevel.with_pending_state(|state| state.size = Some(logical));
+        toplevel.with_pending_state(|state| state.size = Some(size));
         // Before the first commit, the size goes out with the initial configure
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
-        Ok(logical.to_f64().to_physical(scale).to_i32_round())
+        Ok(())
     }
 }

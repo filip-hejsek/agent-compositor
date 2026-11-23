@@ -1,10 +1,9 @@
-//! Small images of whole windows ([`Tessera::preview`]).
+//! Small images of whole windows ([`Agent::preview`]).
 
 use smithay::utils::{Physical, Rectangle, Size};
 
-use crate::{
-    Screenshot, ScreenshotError, Tessera, WindowId, resample::resample, screenshot::unpremultiply,
-};
+use super::{Agent, resample::resample};
+use crate::{Screenshot, ScreenshotError, WindowId, screenshot::unpremultiply};
 
 /// The box a preview fits into, in pixels: a quarter of the default output's
 /// 1280×720 per side, about 75 image tokens.
@@ -18,13 +17,13 @@ pub struct Preview {
     pub full_height: u32,
 }
 
-impl Tessera {
-    /// Renders a window like [`Tessera::screenshot`], shrunk to fit into
+impl Agent {
+    /// Renders a window like [`Agent::screenshot`], shrunk to fit into
     /// [`PREVIEW_SIZE`] with its aspect ratio kept (never enlarged).
     ///
     /// Unlike a screenshot, this doesn't change what pointer positions refer to.
     pub fn preview(&mut self, id: WindowId) -> Result<Preview, ScreenshotError> {
-        let rendered = self.render_window_image(id)?;
+        let rendered = self.tessera.render_window_image(id)?;
         let full = (rendered.width as i32, rendered.height as i32).into();
         let screenshot_size = self.image_limits.fit(full);
         let size = preview_size(full, PREVIEW_SIZE);

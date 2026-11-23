@@ -36,9 +36,40 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`, `spawn()`,
-  `app_exit()`, `app_window()`, `insert_client()`, `clients()`, `set_clipboard()`, `request_clipboard()`, `take_events()`, `window_info()`, `commits()`, `screenshot()`, `zoom()`, `preview()`, `close_window()`, `resize_window()`, `refresh()`, and the input methods
-  (`focus_window()`, `pointer_move()`, `pointer_button()`, `key()`, ...). Drivers (the
-  MCP server, `examples/stdin.rs`) are built only on that API.
+  `app_exit()`, `app_window()`, `insert_client()`, `clients()`, `set_clipboard()`,
+  `request_clipboard()`, `take_events()`, `window_info()`, `commits()`,
+  `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
+  `refresh()`, and the input methods (`focus_window()`, `pointer_move()`,
+  `pointer_button()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
+  server, `examples/stdin.rs`, the tests) are built only on that API.
+- Tessera is split from the agent policy built on it (task 10). The core is exact
+  and unopinionated: positions in logical coordinates relative to the window
+  geometry, input sent as asked (pressing a pressed button sends a second press),
+  screenshots at full resolution (the output's scale), sizes in logical pixels. The
+  agent layer (`src/agent/`, `Agent`) owns the core and adds what the MCP tools
+  need: image limits and scaling down (`screenshot`, `screenshot_size`, `preview`,
+  `zoom`), positions in screenshot pixels (`pointer_move`, `check_position`,
+  `pointer_position`, `point_at`), per-window remembered pointer positions, the
+  mistake checks (`InputError::ButtonHeld`, `KeysHeld`, `ButtonPressed`, ...), key
+  combinations with the computer use tool's aliases (`parse_keys`), and
+  `resize_window` in pixels, clamped to the output. The decisions about these
+  below are the agent layer's. Settling stays in the MCP layer: it is async polling
+  on the server's runtime, while the agent layer is synchronous on the compositor
+  thread.
+- `Agent` owns the `Tessera` and is the event loop's data (`EventLoop<Agent>`):
+  `Tessera::new` takes any loop whose data borrows as a `Tessera` (`BorrowMut`), so
+  tests and the stdin example keep `EventLoop<Tessera>`. Core methods are reached
+  through `tessera()`/`tessera_mut()`, not `Deref`, so it is visible which layer a
+  call goes to and a missing agent method can't silently fall through to the
+  unchecked core one. Rejected: keeping the agent's state inside `Tessera` (the
+  split would be only nominal), and an agent passed alongside `&mut Tessera` (the
+  loop callback and the job channel would have to share it through a
+  `RefCell`).
+- The agent layer needs no events: state about closed windows is dropped lazily.
+  Buttons pressed in the pointer's window are released when the next pointer action
+  finds the window gone, rather than when it closes; no client can tell, since
+  nothing reaches the pointer in between. Remembered screenshot frames and
+  positions of closed windows are dropped at the next screenshot.
 
 ## Compositor
 
@@ -85,8 +116,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   The defaults are within every Claude model's limits (earlier models: 1568 pixels,
   about 1.15 megapixels) and leave the default output's screenshots (1280×720, 1196
   tokens) unscaled. The factor is per image, not fixed for the output, so small
-  windows stay at full resolution. `Tessera` does it (not the MCP layer), so
-  `screenshot_size`, `preview` and pointer mapping agree on one pixel space.
+  windows stay at full resolution. The agent layer does it (not the MCP layer), so
+  `screenshot_size`, `preview` and pointer mapping agree on one pixel space; core
+  screenshots are always at full resolution.
 - Frame callbacks are sent to all windows on a timer at the output's refresh rate
   (60 Hz), as if a real screen were refreshing. Sending them only on screenshots
   left clients showing old content, for example after input.
@@ -98,32 +130,34 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   several seats is uneven. One seat per client, each visible only to its client,
   avoids that and was considered, but deferred because Smithay's seat global
   can't be hidden from other clients (see TODO.md).
-- Pointer positions are in the pixel space of the window's last screenshot (whose
+- Agent layer: pointer positions are in the pixel space of the window's last screenshot (whose
   origin is the window geometry's top-left corner). Positions need a screenshot
   first, and are rejected if the window changed size or scale since, rather than
   rescaled, because the layout may have reflowed. Positions outside the last
   screenshot are rejected. The screenshot's frame (`ScreenshotFrame`) records its
   image pixels per logical pixel on each axis (output scale times the downscale
   factor), which `pointer_move`, `cursor_position` and `zoom` map through.
-- Each window remembers where the pointer last was in it, so clicks without a
-  position work after the pointer was used in another window.
-- Keys are found in the seat's keymap (US), preferring keycodes up to 255 (some
+- Agent layer: each window remembers where the pointer last was in it, so clicks
+  without a position work after the pointer was used in another window. The core
+  only knows where the pointer is now (`Tessera::pointer_location`), and forgets it
+  when that window closes.
+- Keys are found in the seat's keymap (US, `Tessera::find_key`), preferring keycodes up to 255 (some
   clients, such as Chromium, ignore higher ones) and then keys without Shift. Typed
   characters that aren't on such a key are sent with Smithay's
   `inject_text_keysyms`, which switches the client to a temporary keymap.
-- Key names are X keysym names (case-insensitive as a fallback), single characters,
-  and a few aliases (`ctrl`, `super`, `enter`, `esc`, ...), as in the computer use
-  tool.
-- While a mouse button is pressed, the pointer can't move to another window
+- Agent layer: key names are X keysym names (case-insensitive as a fallback), single
+  characters, and a few aliases (`ctrl`, `super`, `enter`, `esc`, ...), as in the
+  computer use tool. The core takes keycodes.
+- Agent layer: while a mouse button is pressed, the pointer can't move to another window
   (`InputError::ButtonHeld`): Smithay's implicit grab keeps sending motion to the
   surface where the button went down, and the pointer's location would be in the
-  other window's coordinate space. `Tessera` tracks the pressed buttons and the
+  other window's coordinate space. The agent layer tracks the pressed buttons and the
   pointer's window itself (`SeatInput`), because Smithay's `PointerHandle` has no
   public list of pressed buttons outside a grab. Pressing a pressed button or
   releasing a released one is an error, so mistakes such as `left_mouse_up` without
-  `left_mouse_down` are visible. When the pointer's window closes, its buttons are
-  released.
-- While keys are held (`Tessera::hold_keys`), keyboard focus can't move to another
+  `left_mouse_down` are visible. When the pointer's window has closed, its buttons
+  are released (see the lazy cleanup above).
+- Agent layer: while keys are held (`Agent::hold_keys`), keyboard focus can't move to another
   window (`InputError::KeysHeld`): `wl_keyboard.enter` would tell that window the
   keys are down, and their releases would go there. Actions on the same window
   still work, so holding Shift while clicking is possible. The keys are released
@@ -205,7 +239,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   code, rejecting unknown parameters and `screenshot` (the batch has
   `screenshot_after`, default true). The whole batch is validated before anything
   runs (parameters, window IDs, key names, text, coordinates against the last
-  screenshots, with `Tessera::check_position` and `check_text`), and every invalid
+  screenshots, with `Agent::check_position` and `check_text`), and every invalid
   step is reported, the rest "Not executed". Failures that depend on earlier steps
   (a held button, a window an earlier step closed, a resize making coordinates
   stale) show when the step runs. Each step settles like a standalone tool. The
@@ -217,7 +251,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   there is no lock.
 - `zoom` takes `region` as `[x0, y0, x1, y1]` in the pixel space of the window's
   latest screenshot, with `x1, y1` exclusive, as in most image APIs. It needs a
-  valid screenshot (same check as pointer positions, `Tessera::screenshot_frame`)
+  valid screenshot (same check as pointer positions, `Agent::screenshot_frame`)
   but doesn't record one, so later coordinates still refer to the full screenshot,
   as in the computer use tool. It renders the window anew rather than cropping the
   last screenshot, which the server doesn't keep; pixels outside the new render (a
@@ -250,7 +284,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   limits on images per conversation; the rest are listed by ID. `window_ids` picks
   windows, by default all. Like `zoom`, a preview doesn't record a screenshot frame.
 - `list_windows` gives each window's `size` (what a screenshot would be now, after
-  scaling down: `Tessera::screenshot_size`, computed without rendering, null before
+  scaling down: `Agent::screenshot_size`, computed without rendering, null before
   the window has drawn), `client` (its client ID), `parent` (the toplevel's `xdg_toplevel.set_parent`, which dialogs
   set) and `has_popups`. PIDs are `u32` everywhere. `list_clients` lists clients with `id`,
   `pid`, `name` and `windows`, including those without windows; one process can have

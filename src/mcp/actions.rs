@@ -19,7 +19,10 @@ use smithay::{
 };
 
 use super::{Server, tool_error};
-use crate::{InputError, MouseButton, Tessera, WindowId};
+use crate::{
+    MouseButton, WindowId,
+    agent::{Agent, InputError},
+};
 
 /// Steps of the pointer between the ends of a drag, and the time between them.
 const DRAG_STEPS: u32 = 10;
@@ -313,13 +316,13 @@ impl Action {
     /// anything: parameters, that the window exists, key names, text, and coordinates
     /// against the window's last screenshot. Failures that depend on earlier actions,
     /// such as a held mouse button, show only when the action runs.
-    fn validate(&self, state: &mut Tessera) -> Outcome {
+    fn validate(&self, state: &mut Agent) -> Outcome {
         self.check_params()?;
         let Some(id) = self.window() else {
             return Ok(());
         };
-        let check = |state: &mut Tessera| -> Result<(), InputError> {
-            if state.window(id).is_none() {
+        let check = |state: &mut Agent| -> Result<(), InputError> {
+            if state.tessera().window(id).is_none() {
                 return Err(InputError::NoSuchWindow(id));
             }
             match self {
@@ -337,7 +340,7 @@ impl Action {
                     parse_modifiers(state, &params.text)?;
                     check_coordinate(state, id, params.coordinate)
                 }
-                Self::Type(params) => crate::check_text(&params.text),
+                Self::Type(params) => Ok(crate::check_text(&params.text)?),
                 Self::Key(KeyParams { text, .. }) | Self::HoldKey(HoldKeyParams { text, .. }) => {
                     parse_key_combo(state, text).map(|_| ())
                 }
@@ -390,14 +393,14 @@ impl Server {
             Action::MouseMove(params) => {
                 let id = WindowId(params.window_id);
                 self.input(id, move |state| {
-                    point_at(state, id, Some(params.coordinate))
+                    state.point_at(id, Some(to_point(params.coordinate)))
                 })
                 .await
             }
             Action::MouseButton(params, button_state) => {
                 let id = WindowId(params.window_id);
                 self.input(id, move |state| {
-                    point_at(state, id, None)?;
+                    state.point_at(id, None)?;
                     state.pointer_button(MouseButton::Left, button_state)
                 })
                 .await
@@ -407,7 +410,7 @@ impl Server {
                 let id = WindowId(params.window_id);
                 self.input(id, move |state| {
                     state.focus_window(id)?;
-                    state.type_text(&params.text)
+                    Ok(state.tessera_mut().type_text(&params.text)?)
                 })
                 .await
             }
@@ -440,9 +443,11 @@ impl Server {
     async fn input(
         &self,
         id: WindowId,
-        f: impl FnOnce(&mut Tessera) -> Result<(), InputError> + Send + 'static,
+        f: impl FnOnce(&mut Agent) -> Result<(), InputError> + Send + 'static,
     ) -> Result<Outcome, McpError> {
-        let (result, commits) = self.run(move |state| (f(state), state.commits(id))).await?;
+        let (result, commits) = self
+            .run(move |state| (f(state), state.tessera().commits(id)))
+            .await?;
         if result.is_ok() {
             self.settle(id, commits).await?;
         }
@@ -458,7 +463,7 @@ impl Server {
         let id = WindowId(params.window_id);
         self.input(id, move |state| {
             let modifiers = parse_modifiers(state, &params.text)?;
-            point_at(state, id, params.coordinate)?;
+            state.point_at(id, params.coordinate.map(to_point))?;
             press_keys(state, &modifiers);
             let mut result = Ok(());
             for _ in 0..count {
@@ -520,7 +525,7 @@ impl Server {
                 // Fails only if the window closed, which released the button
                 let _ = state.pointer_button(MouseButton::Left, ButtonState::Released);
                 release_keys(state, &modifiers);
-                state.commits(id)
+                state.tessera().commits(id)
             })
             .await?;
         if result.is_ok() {
@@ -540,9 +545,9 @@ impl Server {
         let steps = sign * params.scroll_amount as i32;
         self.input(id, move |state| {
             let modifiers = parse_modifiers(state, &params.text)?;
-            point_at(state, id, params.coordinate)?;
+            state.point_at(id, params.coordinate.map(to_point))?;
             press_keys(state, &modifiers);
-            state.pointer_scroll(axis, steps);
+            state.tessera_mut().pointer_scroll(axis, steps);
             release_keys(state, &modifiers);
             Ok(())
         })
@@ -574,7 +579,7 @@ impl Server {
             server
                 .run(move |state| {
                     state.release_held_keys(&keys);
-                    state.commits(id)
+                    state.tessera().commits(id)
                 })
                 .await
         })
@@ -703,7 +708,7 @@ fn to_point([x, y]: Coordinate) -> Point<f64, Physical> {
 }
 
 fn check_coordinate(
-    state: &Tessera,
+    state: &Agent,
     id: WindowId,
     coordinate: Option<Coordinate>,
 ) -> Result<(), InputError> {
@@ -714,12 +719,12 @@ fn check_coordinate(
 }
 
 /// The modifier keys to hold for an action, from its optional `text`.
-fn parse_modifiers(state: &mut Tessera, text: &Option<String>) -> Result<Vec<Keycode>, InputError> {
+fn parse_modifiers(state: &mut Agent, text: &Option<String>) -> Result<Vec<Keycode>, InputError> {
     state.parse_keys(text.as_deref().unwrap_or_default())
 }
 
 /// The keys of a key or combination that must not be empty.
-fn parse_key_combo(state: &mut Tessera, text: &str) -> Result<Vec<Keycode>, InputError> {
+fn parse_key_combo(state: &mut Agent, text: &str) -> Result<Vec<Keycode>, InputError> {
     let keys = state.parse_keys(text)?;
     if keys.is_empty() {
         return Err(InputError::UnknownKey(text.into()));
@@ -727,29 +732,15 @@ fn parse_key_combo(state: &mut Tessera, text: &str) -> Result<Vec<Keycode>, Inpu
     Ok(keys)
 }
 
-/// Gives a window keyboard focus and puts the pointer in it, at `coordinate` or back
-/// where it was.
-fn point_at(
-    state: &mut Tessera,
-    id: WindowId,
-    coordinate: Option<Coordinate>,
-) -> Result<(), InputError> {
-    state.focus_window(id)?;
-    match coordinate {
-        Some(coordinate) => state.pointer_move(id, to_point(coordinate)),
-        None => state.pointer_reenter(id),
-    }
-}
-
-fn press_keys(state: &mut Tessera, keys: &[Keycode]) {
+fn press_keys(state: &mut Agent, keys: &[Keycode]) {
     for &key in keys {
-        state.key(key, KeyState::Pressed);
+        state.tessera_mut().key(key, KeyState::Pressed);
     }
 }
 
-fn release_keys(state: &mut Tessera, keys: &[Keycode]) {
+fn release_keys(state: &mut Agent, keys: &[Keycode]) {
     for &key in keys.iter().rev() {
-        state.key(key, KeyState::Released);
+        state.tessera_mut().key(key, KeyState::Released);
     }
 }
 

@@ -12,6 +12,7 @@
 #![allow(dead_code, unreachable_pub)]
 
 use std::{
+    borrow::BorrowMut,
     io::ErrorKind,
     ops::RangeInclusive,
     os::{
@@ -21,7 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_compositor::{Config, Event, Tessera, WindowId};
+use agent_compositor::{
+    Config, Event, Tessera, WindowId,
+    agent::{Agent, ImageLimits},
+};
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -65,10 +69,11 @@ use wayland_protocols::{
 /// How long any wait may take before the test fails.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The compositor under test, with the events it reported.
-pub struct Harness {
-    pub state: Tessera,
-    event_loop: EventLoop<'static, Tessera>,
+/// The compositor under test, with the events it reported. `S` is the event loop's
+/// data: the compositor, or the agent layer that owns it.
+pub struct Harness<S = Tessera> {
+    pub state: S,
+    event_loop: EventLoop<'static, S>,
     events: Vec<Event>,
 }
 
@@ -78,20 +83,38 @@ impl Harness {
     }
 
     pub fn with_config(config: Config) -> Self {
+        Harness::build(config, |tessera| tessera)
+    }
+}
+
+impl Harness<Agent> {
+    /// A harness for testing the agent layer.
+    pub fn agent(config: Config, image_limits: ImageLimits) -> Self {
+        Harness::build(config, |tessera| Agent::new(tessera, image_limits))
+    }
+}
+
+impl<S: BorrowMut<Tessera> + 'static> Harness<S> {
+    fn build(config: Config, wrap: impl FnOnce(Tessera) -> S) -> Self {
         let mut event_loop = EventLoop::try_new().unwrap();
         let display = Display::new().unwrap();
-        let state = Tessera::new(&mut event_loop, display, config);
+        let tessera = Tessera::new(&mut event_loop, display, config);
         Self {
-            state,
+            state: wrap(tessera),
             event_loop,
             events: Vec::new(),
         }
     }
 
+    /// The compositor.
+    pub fn tessera(&mut self) -> &mut Tessera {
+        self.state.borrow_mut()
+    }
+
     /// Connects a new client and waits until it knows the globals.
     pub fn connect(&mut self) -> TestClient {
         let (server_end, client_end) = UnixStream::pair().unwrap();
-        self.state.insert_client(server_end).unwrap();
+        self.tessera().insert_client(server_end).unwrap();
         let connection = Connection::from_socket(client_end).unwrap();
         let queue = connection.new_event_queue();
         let qh = queue.handle();
@@ -114,8 +137,9 @@ impl Harness {
         self.event_loop
             .dispatch(Some(Duration::from_millis(1)), &mut self.state)
             .unwrap();
-        self.state.refresh();
-        self.events.extend(self.state.take_events());
+        self.tessera().refresh();
+        let events = self.tessera().take_events();
+        self.events.extend(events);
     }
 
     /// Runs the compositor until `done` returns true, failing the test after

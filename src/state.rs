@@ -1,4 +1,5 @@
 use std::{
+    borrow::BorrowMut,
     collections::HashMap,
     ffi::OsString,
     fmt,
@@ -19,7 +20,7 @@ use smithay::{
         },
         wayland_server::{Display, DisplayHandle, protocol::wl_surface::WlSurface},
     },
-    utils::{Physical, Size},
+    utils::{Logical, Physical, Point, Size},
     wayland::{
         compositor::{CompositorState, get_parent, with_states},
         output::OutputManagerState,
@@ -31,7 +32,7 @@ use smithay::{
     },
 };
 
-use crate::{ClientId, Config, ImageLimits};
+use crate::{ClientId, Config};
 
 /// Identifies a toplevel window. IDs are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,8 +77,8 @@ pub struct WindowInfo {
     pub client: Option<ClientId>,
     /// Process ID of the client that owns the window.
     pub pid: Option<u32>,
-    /// The size a screenshot would have now ([`Tessera::screenshot_size`]), or
-    /// `None` if the window has no content yet.
+    /// The size a screenshot would have now, in pixels at the output's scale
+    /// ([`Tessera::screenshot_size`]), or `None` if the window has no content yet.
     pub size: Option<Size<i32, Physical>>,
     /// The window this one is a dialog of, if it set one.
     pub parent: Option<WindowId>,
@@ -101,17 +102,13 @@ pub struct Tessera {
     pub(crate) events: Vec<Event>,
     /// Created on first use, since it is only needed for screenshots.
     pub(crate) renderer: Option<PixmanRenderer>,
-    /// What each window's last screenshot covered, and where the pointer was in it.
-    pub(crate) window_input: HashMap<WindowId, crate::input::WindowInput>,
-    /// Where the pointer and keyboard focus are, and what is held down.
-    pub(crate) seat_input: crate::input::SeatInput,
+    /// The window the pointer is in, and where, relative to the window geometry.
+    pub(crate) pointer_location: Option<(WindowId, Point<f64, Logical>)>,
     /// Commits of each window, for waiting until it has redrawn.
     pub(crate) commits: HashMap<WindowId, Commits>,
     /// Apps started with [`Tessera::spawn`].
     pub(crate) apps: crate::apps::Apps,
     pub(crate) clipboard: crate::clipboard::Clipboard,
-    /// Screenshots and zoomed images are scaled down to these.
-    pub(crate) image_limits: ImageLimits,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -128,7 +125,14 @@ pub struct Tessera {
 }
 
 impl Tessera {
-    pub fn new(event_loop: &mut EventLoop<Self>, display: Display<Self>, config: Config) -> Self {
+    /// Creates the compositor, with its listening socket, and adds its event sources
+    /// to `event_loop`. The loop's data is the compositor, or something that owns it,
+    /// such as the agent layer's [`Agent`](crate::agent::Agent).
+    pub fn new<D: BorrowMut<Self> + 'static>(
+        event_loop: &mut EventLoop<'_, D>,
+        display: Display<Self>,
+        config: Config,
+    ) -> Self {
         let start_time = std::time::Instant::now();
 
         let dh = display.handle();
@@ -184,8 +188,8 @@ impl Tessera {
         let frame_interval = Duration::from_secs_f64(1000.0 / refresh as f64);
         event_loop
             .handle()
-            .insert_source(Timer::immediate(), move |_, _, state| {
-                state.send_frames();
+            .insert_source(Timer::immediate(), move |_, _, state: &mut D| {
+                state.borrow_mut().send_frames();
                 TimeoutAction::ToDuration(frame_interval)
             })
             .expect("Failed to init the frame timer.");
@@ -194,9 +198,9 @@ impl Tessera {
         let (exit_sender, exit_channel) = channel::channel();
         event_loop
             .handle()
-            .insert_source(exit_channel, |event, _, state: &mut Self| {
+            .insert_source(exit_channel, |event, _, state: &mut D| {
                 if let channel::Event::Msg((pid, status)) = event {
-                    state.app_exited(pid, status);
+                    state.borrow_mut().app_exited(pid, status);
                 }
             })
             .expect("Failed to init the exit channel.");
@@ -213,12 +217,10 @@ impl Tessera {
             next_client_id: 1,
             events: Vec::new(),
             renderer: None,
-            window_input: HashMap::new(),
-            seat_input: Default::default(),
+            pointer_location: None,
             commits: HashMap::new(),
             apps: crate::apps::Apps::new(exit_sender),
             clipboard: Default::default(),
-            image_limits: config.image_limits,
 
             compositor_state,
             xdg_shell_state,
@@ -371,9 +373,9 @@ impl Tessera {
         })
     }
 
-    fn init_wayland_listener(
+    fn init_wayland_listener<D: BorrowMut<Self> + 'static>(
         display: Display<Tessera>,
-        event_loop: &mut EventLoop<Self>,
+        event_loop: &mut EventLoop<'_, D>,
     ) -> OsString {
         // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
         let listening_socket = ListeningSocketSource::new_auto().unwrap();
@@ -385,11 +387,11 @@ impl Tessera {
         let loop_handle = event_loop.handle();
 
         loop_handle
-            .insert_source(listening_socket, move |client_stream, _, state| {
+            .insert_source(listening_socket, move |client_stream, _, state: &mut D| {
                 // Inside the callback, you should insert the client into the display.
                 //
                 // You may also associate some data with the client when inserting the client.
-                if let Err(err) = state.insert_client(client_stream) {
+                if let Err(err) = state.borrow_mut().insert_client(client_stream) {
                     tracing::warn!("couldn't add a client: {err}");
                 }
             })
@@ -399,10 +401,13 @@ impl Tessera {
         loop_handle
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
-                |_, display, state| {
+                |_, display, state: &mut D| {
                     // Safety: we don't drop the display
                     unsafe {
-                        display.get_mut().dispatch_clients(state).unwrap();
+                        display
+                            .get_mut()
+                            .dispatch_clients(state.borrow_mut())
+                            .unwrap();
                     }
                     Ok(PostAction::Continue)
                 },

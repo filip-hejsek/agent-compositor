@@ -1,10 +1,12 @@
-//! At output scale 2, a screenshot too large for the image limits is scaled down,
-//! and pointer positions in it map back to the right place in the window.
+//! At output scale 2, the core renders windows at full resolution and takes pointer
+//! positions in logical pixels. The agent layer scales a screenshot too large for the
+//! image limits down, and maps pointer positions in it back to the right place in the
+//! window.
 
 mod common;
 
-use agent_compositor::{Config, ImageLimits};
-use common::{Harness, Received};
+use agent_compositor::{Config, agent::ImageLimits};
+use common::{Harness, Received, TestClient};
 use wayland_client::protocol::{
     wl_output::{self, WlOutput},
     wl_pointer,
@@ -21,7 +23,7 @@ fn scaled_down_screenshots_map_positions() {
         scale: 2,
         ..Default::default()
     };
-    let mut harness = Harness::with_config(config);
+    let mut harness = Harness::agent(config, ImageLimits::default());
     let mut client = harness.connect();
     let _output: WlOutput = client.bind(2..=4);
     let seat: WlSeat = client.bind(1..=7);
@@ -64,7 +66,52 @@ fn scaled_down_screenshots_map_positions() {
     assert!(harness.state.pointer_move(id, outside.into()).is_err());
 
     harness.roundtrip(&mut client);
-    let (x, y) = (client.take_received().into_iter().rev())
+    let (x, y) = last_pointer_position(&mut client);
+    assert!((x - WIDTH as f64 * 0.75).abs() < 1e-6, "x = {x}");
+    assert!((y - HEIGHT as f64 * 0.25).abs() < 1e-6, "y = {y}");
+}
+
+#[test]
+fn core_screenshots_are_full_resolution() {
+    let config = Config {
+        scale: 2,
+        ..Default::default()
+    };
+    let mut harness = Harness::with_config(config);
+    let mut client = harness.connect();
+    let seat: WlSeat = client.bind(1..=7);
+    let _pointer = seat.get_pointer(&client.qh, ());
+    let window = harness.create_window(&mut client);
+    let id = window.id;
+    let buffer = client.solid_buffer(2 * WIDTH, 2 * HEIGHT, 0x00ff00);
+    window.surface.set_buffer_scale(2);
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.surface.damage(0, 0, WIDTH, HEIGHT);
+    window.surface.commit();
+    harness.roundtrip(&mut client);
+
+    let size = (2 * WIDTH, 2 * HEIGHT).into();
+    assert_eq!(harness.state.screenshot_size(id), Some(size));
+    let image = harness.state.screenshot(id).unwrap();
+    assert_eq!((image.width as i32, image.height as i32), (size.w, size.h));
+    assert_eq!(&image.pixels[..4], &[0, 255, 0, 255]);
+
+    // Positions are logical, relative to the window geometry
+    harness
+        .state
+        .pointer_move(id, (100.5, 200.25).into())
+        .unwrap();
+    assert_eq!(
+        harness.state.pointer_location(),
+        Some((id, (100.5, 200.25).into()))
+    );
+    harness.roundtrip(&mut client);
+    assert_eq!(last_pointer_position(&mut client), (100.5, 200.25));
+}
+
+/// Where the client was last told the pointer is.
+fn last_pointer_position(client: &mut TestClient) -> (f64, f64) {
+    (client.take_received().into_iter().rev())
         .find_map(|received| match received {
             Received::Pointer(
                 _,
@@ -84,7 +131,5 @@ fn scaled_down_screenshots_map_positions() {
             ) => Some((surface_x, surface_y)),
             _ => None,
         })
-        .expect("no motion");
-    assert!((x - WIDTH as f64 * 0.75).abs() < 1e-6, "x = {x}");
-    assert!((y - HEIGHT as f64 * 0.25).abs() < 1e-6, "y = {y}");
+        .expect("no motion")
 }

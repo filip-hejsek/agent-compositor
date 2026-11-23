@@ -44,7 +44,12 @@ impl XdgShellHandler for Tessera {
         };
         let window = self.windows.remove(index);
         let id = window_id(&window);
-        self.forget_window_input(id);
+        if self
+            .pointer_location
+            .is_some_and(|(window, _)| window == id)
+        {
+            self.pointer_location = None;
+        }
         self.commits.remove(&id);
         self.forget_app_window(id);
         // Windows that never committed were never announced

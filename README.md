@@ -116,10 +116,18 @@ Logs go to stderr. Set `RUST_LOG` (for example `RUST_LOG=debug`) to control them
 
 ### Library
 
-The compositor is a library. `agent_compositor::mcp::run_stdio(config)` runs the MCP server;
-the compositor itself (`Tessera`) runs on a calloop event loop and can be driven
-directly. The MCP server runs on a tokio runtime on a second thread and sends work to
-the compositor over a channel.
+The compositor is a library, in three layers:
+
+- `Tessera`, the compositor itself, is exact and unopinionated, for testing GUI apps:
+  positions in logical coordinates, input sent as asked, full-resolution screenshots.
+  It runs on a calloop event loop and can be driven directly, as the tests in
+  `tests/` do.
+- `agent::Agent` owns a `Tessera` and adds what an agent looking at screenshots
+  needs: images scaled down to the limits, positions in screenshot pixels, and
+  errors for input mistakes such as releasing a button that isn't pressed.
+- `agent_compositor::mcp::run_stdio(config, image_limits)` runs the MCP server on
+  an `Agent`. The server runs on a tokio runtime on a second thread and sends work to
+  the compositor over a channel.
 
 `examples/stdin.rs` drives the compositor with plain-text commands, which is handy for
 debugging (`cargo run --example stdin`):
@@ -127,7 +135,7 @@ debugging (`cargo run --example stdin`):
 | Command | Effect |
 | --- | --- |
 | `start <program> [args...]` | Starts a program in the compositor. Arguments are split on whitespace (no quoting). |
-| `screenshot <window-id> <path>` | Saves a PNG of the window, including its popups. |
+| `screenshot <window-id> <path>` | Saves a PNG of the window, including its popups, at full resolution. |
 
 Example session (`>` marks input):
 

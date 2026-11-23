@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use agent_compositor::Config;
+use agent_compositor::{Config, agent::ImageLimits};
 
 const USAGE: &str = "\
 Usage: agent-compositor [OPTIONS]
@@ -23,8 +23,8 @@ Options:
 const MAX_OUTPUT_PIXELS: i32 = 16384;
 
 fn main() -> ExitCode {
-    let config = match parse_args(std::env::args().skip(1)) {
-        Ok(Some(config)) => config,
+    let options = match parse_args(std::env::args().skip(1)) {
+        Ok(Some(options)) => options,
         Ok(None) => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
         builder.init();
     }
 
-    match agent_compositor::mcp::run_stdio(config) {
+    match agent_compositor::mcp::run_stdio(options.config, options.image_limits) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("agent-compositor: {err}");
@@ -52,9 +52,17 @@ fn main() -> ExitCode {
     }
 }
 
-/// The configuration from command-line arguments, or `None` for `--help`.
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, String> {
+/// The settings from the command line.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Options {
+    config: Config,
+    image_limits: ImageLimits,
+}
+
+/// The settings from command-line arguments, or `None` for `--help`.
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
     let mut config = Config::default();
+    let mut image_limits = ImageLimits::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let (name, inline) = match arg.split_once('=') {
@@ -84,9 +92,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                     return Err("--scale: at most 4".into());
                 }
             }
-            "--max-screenshot" => config.image_limits.max_edge = number(&name, &value()?)?,
+            "--max-screenshot" => image_limits.max_edge = number(&name, &value()?)?,
             "--max-screenshot-tokens" => {
-                config.image_limits.max_tokens = number(&name, &value()?)?;
+                image_limits.max_tokens = number(&name, &value()?)?;
             }
             _ => return Err(format!("unknown option {name:?}")),
         }
@@ -97,7 +105,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
             "the output is at most {MAX_OUTPUT_PIXELS} pixels per side, times the scale"
         ));
     }
-    Ok(Some(config))
+    Ok(Some(Options {
+        config,
+        image_limits,
+    }))
 }
 
 /// A whole number of at least 1.
@@ -113,17 +124,16 @@ fn number<T: TryFrom<u32>>(option: &str, text: &str) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_compositor::ImageLimits;
 
-    fn parse(args: &[&str]) -> Result<Option<Config>, String> {
+    fn parse(args: &[&str]) -> Result<Option<Options>, String> {
         parse_args(args.iter().map(|arg| arg.to_string()))
     }
 
     #[test]
     fn options() {
-        assert_eq!(parse(&[]), Ok(Some(Config::default())));
+        assert_eq!(parse(&[]), Ok(Some(Options::default())));
         assert_eq!(parse(&["--help"]), Ok(None));
-        let config = parse(&[
+        let options = parse(&[
             "--output-size",
             "1920x1080",
             "--scale=2",
@@ -133,10 +143,10 @@ mod tests {
         ])
         .unwrap()
         .unwrap();
-        assert_eq!(config.output_size, (1920, 1080).into());
-        assert_eq!(config.scale, 2);
+        assert_eq!(options.config.output_size, (1920, 1080).into());
+        assert_eq!(options.config.scale, 2);
         assert_eq!(
-            config.image_limits,
+            options.image_limits,
             ImageLimits {
                 max_edge: 2576,
                 max_tokens: 4784

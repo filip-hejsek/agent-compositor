@@ -47,7 +47,8 @@ the toolset gets a new version, compare names and parameters again.
   to keep the planning files current. When a task is done, delete its file, remove
   it from this table and from TODO.md, and record its decisions in DECISIONS.md.
 - Library first: compositor behaviour goes into `Tessera` (in `src/`) with a small,
-  documented API; `src/mcp/mod.rs` only maps tools onto it. The stdin example
+  documented API, and agent policy (screenshot pixels, image limits, mistake checks)
+  into the agent layer (`src/agent/`); `src/mcp/mod.rs` only maps tools onto them. The stdin example
   (`examples/stdin.rs`) must keep building.
 - Tool names and parameters follow the computer use tool where one exists, because
   Claude is trained on them. Keep descriptions short: every tool definition costs

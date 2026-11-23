@@ -38,11 +38,13 @@ use smithay::{
         },
         wayland_server::Display,
     },
+    utils::{Physical, Size},
 };
 use tokio::sync::oneshot;
 
 use crate::{
     ClipboardError, Commits, Config, Event, MouseButton, Screenshot, Selection, Tessera, WindowId,
+    agent::{Agent, ImageLimits},
 };
 
 mod actions;
@@ -100,18 +102,19 @@ const CLIPBOARD_LIMIT: usize = 1024 * 1024;
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A piece of work for the compositor thread.
-type Job = Box<dyn FnOnce(&mut Tessera) + Send>;
+type Job = Box<dyn FnOnce(&mut Agent) + Send>;
 
 /// Runs the compositor with an MCP server on stdin and stdout, until the client
 /// disconnects.
 ///
 /// Logs must not go to stdout. Programs started by the compositor get `/dev/null` as
 /// stdin, and their stdout goes to stderr.
-pub fn run_stdio(config: Config) -> Result<(), Box<dyn Error>> {
-    let mut event_loop: EventLoop<Tessera> = EventLoop::try_new()?;
+pub fn run_stdio(config: Config, image_limits: ImageLimits) -> Result<(), Box<dyn Error>> {
+    let mut event_loop: EventLoop<Agent> = EventLoop::try_new()?;
     let display: Display<Tessera> = Display::new()?;
-    let mut state = Tessera::new(&mut event_loop, display, config);
-    tracing::info!("listening on {:?}", state.socket_name);
+    let tessera = Tessera::new(&mut event_loop, display, config);
+    tracing::info!("listening on {:?}", tessera.socket_name);
+    let mut state = Agent::new(tessera, image_limits);
 
     let notes = Notes::default();
     let (job_sender, job_channel) = channel::channel::<Job>();
@@ -120,7 +123,7 @@ pub fn run_stdio(config: Config) -> Result<(), Box<dyn Error>> {
         .insert_source(job_channel, |event, _, state| match event {
             channel::Event::Msg(job) => job(state),
             // The server is gone, so the client disconnected
-            channel::Event::Closed => state.loop_signal.stop(),
+            channel::Event::Closed => state.tessera().loop_signal.stop(),
         })?;
 
     let server_thread = thread::Builder::new().name("mcp".into()).spawn({
@@ -129,7 +132,7 @@ pub fn run_stdio(config: Config) -> Result<(), Box<dyn Error>> {
     })?;
 
     event_loop.run(None, &mut state, |state| {
-        state.refresh();
+        state.tessera_mut().refresh();
         notes.queue(state);
     })?;
 
@@ -165,8 +168,9 @@ impl Notes {
     /// Takes the compositor's events, logs them and queues notes about them. Runs on
     /// the compositor thread after every batch of events, and in jobs that need the
     /// notes up to date.
-    fn queue(&self, state: &mut Tessera) {
-        let events = state.take_events();
+    fn queue(&self, state: &mut Agent) {
+        let events = state.tessera_mut().take_events();
+        let state = state.tessera();
         if events.is_empty() {
             return;
         }
@@ -456,7 +460,7 @@ impl Server {
     /// Runs `f` on the compositor thread and returns its result.
     async fn run<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&mut Tessera) -> T + Send + 'static,
+        f: impl FnOnce(&mut Agent) -> T + Send + 'static,
     ) -> Result<T, McpError> {
         let stopped = || McpError::internal_error("the compositor has stopped", None);
         let (result_sender, result) = oneshot::channel();
@@ -538,7 +542,7 @@ impl Server {
         let mut first_commit = None;
         let outcome = loop {
             tokio::time::sleep(SETTLE_POLL).await;
-            let Some(commits) = self.run(move |state| state.commits(id)).await? else {
+            let Some(commits) = self.run(move |state| state.tessera().commits(id)).await? else {
                 break "window gone";
             };
             let now = Instant::now();
@@ -594,6 +598,7 @@ impl Server {
     async fn start_and_wait(&self, params: StartAppParams) -> Result<StartAppResult, StartError> {
         let pid = self
             .run(move |state| {
+                let state = state.tessera_mut();
                 let mut command = state.command(&params.program);
                 command.args(&params.args);
                 let pid = state
@@ -609,6 +614,7 @@ impl Server {
             tokio::time::sleep(START_POLL).await;
             let (window, status) = self
                 .run(move |state| {
+                    let state = state.tessera();
                     let window = state.app_window(pid).map(|id| (id, state.commits(id)));
                     (window, state.app_exit(pid))
                 })
@@ -636,20 +642,22 @@ impl Server {
         }
         let window = window.map(|(id, _)| id);
         let notes = self.notes.clone();
-        let (info, status) = self
+        let (info, size, status) = self
             .run(move |state| {
                 // The result tells about the window and the exit, so the notes needn't
                 notes.queue(state);
+                let size = window.and_then(|id| state.screenshot_size(id));
+                let state = state.tessera();
                 let status = state.app_exit(pid);
                 notes.forget(|event| match *event {
                     Event::WindowCreated(id) => Some(id) == window,
                     Event::AppExited { pid: exited, .. } => exited == pid && status.is_some(),
                     _ => false,
                 });
-                (window.and_then(|id| state.window_info(id)), status)
+                (window.and_then(|id| state.window_info(id)), size, status)
             })
             .await?;
-        let window = info.map(window_entry);
+        let window = info.map(|info| window_entry(info, size));
         tracing::info!(pid, window = ?window.as_ref().map(|w| w.id), ?status, elapsed_ms = start.elapsed().as_millis(), "app started");
         Ok(StartAppResult {
             pid,
@@ -663,10 +671,13 @@ impl Server {
     async fn list_windows(&self) -> Result<Json<WindowList>, McpError> {
         let windows = self
             .run(|state| {
-                let ids: Vec<_> = state.windows.iter().map(crate::state::window_id).collect();
-                ids.into_iter()
-                    .filter_map(|id| state.window_info(id))
-                    .map(window_entry)
+                let tessera = state.tessera();
+                (tessera.windows.iter().map(crate::state::window_id))
+                    .filter_map(|id| tessera.window_info(id))
+                    .map(|info| {
+                        let size = state.screenshot_size(info.id);
+                        window_entry(info, size)
+                    })
                     .collect()
             })
             .await?;
@@ -680,7 +691,7 @@ impl Server {
     async fn list_clients(&self) -> Result<Json<ClientList>, McpError> {
         let clients = self
             .run(|state| {
-                (state.clients().into_iter())
+                (state.tessera().clients().into_iter())
                     .map(|client| ClientEntry {
                         id: client.id.0,
                         pid: client.pid,
@@ -750,8 +761,12 @@ impl Server {
         let ids: Vec<WindowId> = match params.window_ids {
             Some(ids) => ids.into_iter().map(WindowId).collect(),
             None => {
-                self.run(|state| state.windows.iter().map(crate::state::window_id).collect())
-                    .await?
+                self.run(|state| {
+                    (state.tessera().windows.iter())
+                        .map(crate::state::window_id)
+                        .collect()
+                })
+                .await?
             }
         };
         if ids.is_empty() {
@@ -763,7 +778,7 @@ impl Server {
         let (shown, rest) = ids.split_at(ids.len().min(MAX_PREVIEWS));
         for &id in shown {
             let (info, preview) = self
-                .run(move |state| (state.window_info(id), state.preview(id)))
+                .run(move |state| (state.tessera().window_info(id), state.preview(id)))
                 .await?;
             let Some(info) = info else {
                 content.push(ContentBlock::text(format!("Window {id}: no such window")));
@@ -799,7 +814,10 @@ impl Server {
     ) -> Result<CallToolResult, McpError> {
         let id = WindowId(params.window_id);
         let (result, commits) = self
-            .run(move |state| (state.close_window(id), state.commits(id)))
+            .run(move |state| {
+                let state = state.tessera_mut();
+                (state.close_window(id), state.commits(id))
+            })
             .await?;
         if let Err(err) = result {
             return Ok(tool_error(err.to_string()));
@@ -809,7 +827,7 @@ impl Server {
         let closed = self
             .run(move |state| {
                 notes.queue(state);
-                let closed = state.window(id).is_none();
+                let closed = state.tessera().window(id).is_none();
                 if closed {
                     // The result says so
                     notes.forget(|event| *event == Event::WindowDestroyed(id));
@@ -840,7 +858,7 @@ impl Server {
         let (result, commits) = self
             .run(move |state| {
                 let result = state.resize_window(id, (width, height).into());
-                (result, state.commits(id))
+                (result, state.tessera().commits(id))
             })
             .await?;
         let requested = match result {
@@ -1033,7 +1051,7 @@ impl Server {
         let selection = Selection::from(params.selection);
         let name = selection_name(selection);
         let fd = match self
-            .run(move |state| state.request_clipboard(selection))
+            .run(move |state| state.tessera_mut().request_clipboard(selection))
             .await?
         {
             Ok(fd) => fd,
@@ -1080,7 +1098,7 @@ impl Server {
     ) -> Result<CallToolResult, McpError> {
         let chars = params.text.chars().count();
         let selection = Selection::from(params.selection);
-        self.run(move |state| state.set_clipboard(selection, &params.text))
+        self.run(move |state| state.tessera_mut().set_clipboard(selection, &params.text))
             .await?;
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Put {chars} characters on {selection}."
@@ -1144,14 +1162,15 @@ impl From<McpError> for StartError {
     }
 }
 
-fn window_entry(info: crate::WindowInfo) -> WindowEntry {
+/// A window for list_windows, with the size a screenshot would have now.
+fn window_entry(info: crate::WindowInfo, size: Option<Size<i32, Physical>>) -> WindowEntry {
     WindowEntry {
         id: info.id.0,
         title: info.title,
         app_id: info.app_id,
         client: info.client.map(|client| client.0),
         pid: info.pid,
-        size: info.size.map(|size| [size.w as u32, size.h as u32]),
+        size: size.map(|size| [size.w as u32, size.h as u32]),
         parent: info.parent.map(|parent| parent.0),
         has_popups: info.has_popups,
     }

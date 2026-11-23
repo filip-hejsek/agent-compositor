@@ -1,13 +1,11 @@
-//! Enlarged images of part of a window ([`Tessera::zoom`]).
+//! Enlarged images of part of a window ([`Agent::zoom`]).
 
 use std::{error::Error, fmt};
 
 use smithay::utils::{Physical, Point, Rectangle, Size};
 
-use crate::{
-    InputError, Screenshot, ScreenshotError, Tessera, WindowId, resample::resample,
-    screenshot::unpremultiply,
-};
+use super::{Agent, InputError, resample::resample};
+use crate::{Screenshot, ScreenshotError, WindowId, screenshot::unpremultiply};
 
 /// The largest zoom factor. Tiny regions would only become big blurs.
 pub const MAX_ZOOM: f64 = 8.0;
@@ -64,7 +62,7 @@ impl From<ScreenshotError> for ZoomError {
     }
 }
 
-impl Tessera {
+impl Agent {
     /// Renders a region of a window, enlarged to fit the output's size in pixels (by at
     /// most [`MAX_ZOOM`]), with its aspect ratio kept, and within the image limits.
     /// The window is rendered at full resolution, so a region of a screenshot that
@@ -72,7 +70,7 @@ impl Tessera {
     ///
     /// The region, from its top-left corner to its bottom-right corner (exclusive), is
     /// in the pixel space of the window's last screenshot, which must
-    /// still be valid, as for [`Tessera::pointer_move`]. The window is rendered anew, so
+    /// still be valid, as for [`Agent::pointer_move`]. The window is rendered anew, so
     /// the image shows its current content. Unlike a screenshot, this doesn't change
     /// what pointer positions refer to.
     pub fn zoom(
@@ -81,23 +79,20 @@ impl Tessera {
         top_left: Point<i32, Physical>,
         bottom_right: Point<i32, Physical>,
     ) -> Result<Zoom, ZoomError> {
-        let window = self
-            .window(id)
-            .cloned()
-            .ok_or(InputError::NoSuchWindow(id))?;
-        let frame = self.screenshot_frame(id, &window)?;
+        let frame = self.screenshot_frame(id)?;
         let region = check_region(top_left, bottom_right, frame.image_size)?;
         let max = self
+            .tessera
             .output
             .current_mode()
             .map(|mode| mode.size)
             .unwrap_or(frame.image_size);
         let (size, factor) = self.image_limits.fit_into(region.size, max, MAX_ZOOM);
 
-        let rendered = self.render_window_image(id)?;
+        let rendered = self.tessera.render_window_image(id)?;
         // Screenshot pixels → logical pixels → pixels of the rendered image, which
         // differ if the screenshot was scaled down
-        let render_scale = self.output.current_scale().fractional_scale();
+        let render_scale = self.output_scale();
         let (to_x, to_y) = (render_scale / frame.scale.x, render_scale / frame.scale.y);
         let source = Rectangle::new(
             (region.loc.x as f64 * to_x, region.loc.y as f64 * to_y).into(),

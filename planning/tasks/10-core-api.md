@@ -10,25 +10,14 @@ The users of the core API for now are in-process Rust tests (`tests/`). An agent
 interface to the new features comes later, once it's clear what agents need from
 them; the MCP tools keep working as they do, rebuilt on the core API.
 
-## The split
+## The split (done)
 
 - **Core (`Tessera`)**: exact and unopinionated. Logical (or surface) coordinates,
   raw input events without mistake checks, explicit control over things that are
   fixed today, and detailed output (commits, damage).
-- **Agent layer** (a module between `Tessera` and `src/mcp/`, e.g. `src/agent/`):
-  what the MCP tools need on top. It owns the current agent-specific behaviour:
-  - Screenshot-pixel coordinates: `ScreenshotFrame`, the stale-screenshot and
-    out-of-bounds checks, `pointer_move`/`check_position`/`pointer_position` in
-    screenshot pixels, per-window remembered pointer positions (`src/input.rs`).
-  - Image limits: `ImageLimits` and downscaling in screenshots, `screenshot_size`,
-    `preview`, `zoom` (`src/config.rs`, `src/screenshot.rs`, `src/preview.rs`,
-    `src/zoom.rs`).
-  - Focus following the addressed window, and the mistake checks (`ButtonHeld`,
-    `KeysHeld`, pressing a pressed button).
-  - Probably settling (now in `src/mcp/mod.rs`), if it is useful outside MCP.
-
-  Core screenshots are then full-resolution renders in logical-to-buffer scale, and
-  the agent layer scales them down.
+- **Agent layer** (`src/agent/`, `Agent`, which owns the `Tessera`): what the MCP
+  tools need on top: screenshot-pixel coordinates, image limits, the mistake checks,
+  key combinations. Settling stayed in `src/mcp/`. See DECISIONS.md.
 
 ## Approach
 
@@ -48,7 +37,8 @@ and move only what they need out of the way. Tests use the harness in
    with into the agent layer.
 
 Keep the MCP server and `examples/stdin.rs` working throughout: `cargo test` and
-`testing/smoke_test.py` must pass after each step.
+`testing/smoke_test.py` must pass after each step. Tests of the agent layer use
+`Harness::agent`.
 
 ## Open questions
 
@@ -59,7 +49,7 @@ Keep the MCP server and `examples/stdin.rs` working throughout: `cargo test` and
 
 ## Deliverable
 
-- The agent layer, with the MCP tools unchanged in behaviour.
+- The agent layer, with the MCP tools unchanged in behaviour (done).
 - The core API for the first features, documented, with tests.
 - DECISIONS.md updated: the decisions about coordinates, image limits and input
-  checks recorded as the agent layer's.
+  checks recorded as the agent layer's (done).
