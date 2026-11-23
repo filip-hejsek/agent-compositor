@@ -7,7 +7,24 @@ has detailed instructions in [tasks/](tasks/README.md).
 ## Tasks
 
 9. [Accessibility tree (spike)](tasks/09-accessibility-tree.md)
-10. [Core API for testing](tasks/10-core-api.md)
+
+## Core API for testing
+
+The split between Tessera and the agent layer is done (see DECISIONS.md); the core
+grows with features for testing GUI apps, each with in-process tests (`tests/`, with
+`Harness::agent` for the agent layer), moving agent behaviour it collides with into
+the agent layer. Next candidates:
+
+- Input devices as explicit objects (seats, pointer, keyboard, touch), which touch,
+  gestures and hotplug build on. Open question: whether the one-seat decision changes
+  for the core, since explicit seats make several possible, but toolkit multi-seat
+  support is uneven.
+- Frames of recorded windows for changes without a commit (a popup or subsurface
+  destroyed), which now wait for the window's next commit.
+- An agent interface (MCP tools) to commit reports, recordings and the manual clock,
+  once it's clear what agents need from them.
+- Open question: one crate with modules, or a workspace (`tessera` +
+  `agent-compositor`)? Modules until the boundary proves stable.
 
 ## Input
 

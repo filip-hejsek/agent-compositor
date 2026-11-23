@@ -7,19 +7,17 @@ short list is in [../TODO.md](../TODO.md); decisions already made are in
 Most of these come from a design proposal for the MCP tools ("per-window computer
 use"), which adapts Anthropic's computer use tool (`computer_toolset_20260801`) to
 windows instead of one global screen. The basic input tools are done; these tasks
-cover the rest. Each task restates what it needs from the proposal. Task 10 is
-different: it is about Tessera itself, for GUI app testing, without MCP.
+cover the rest. Each task restates what it needs from the proposal.
 
 | Task | Depends on | Size |
 | --- | --- | --- |
 | [09 Accessibility tree (spike)](09-accessibility-tree.md) | | L, research |
-| [10 Core API for testing](10-core-api.md) | | L |
 
-The numbers are not an order: 09 and 10 are independent. (Task 01, waiting for apps
-to settle after actions, task 02, the remaining input tools, task 03, `zoom`, task
-04, window info and management, task 05, window and app events, task 06,
-`run_actions` batches, task 07, the clipboard, and task 08, configurable output and
-screenshot limits, are done.)
+(Task 01, waiting for apps to settle after actions, task 02, the remaining input
+tools, task 03, `zoom`, task 04, window info and management, task 05, window and app
+events, task 06, `run_actions` batches, task 07, the clipboard, task 08,
+configurable output and screenshot limits, and task 10, the core API for testing,
+are done.)
 
 Not planned:
 
