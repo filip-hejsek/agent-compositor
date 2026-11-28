@@ -20,13 +20,10 @@ the same pieces can serve fully automated UI tests too.
   its subsurfaces and popups. Windows don't overlap, stack or move.
 - **Normal from the app's point of view.** Apps should behave as they would on a
   regular desktop compositor, including popups such as menus and tooltips.
-- **Software rendering.** Windows are rendered on the CPU with Pixman, so no GPU is
-  needed, and saved as PNG images.
 - **Embedded MCP server** over stdio, through which an agent launches apps, looks at
   their windows and sends them input. The input tools follow the names and parameters
   of Anthropic's computer use tool, with a `window_id` added, since Claude knows them.
-- **No global screen.** Each window has its own coordinate space: the pixels of its
-  last screenshot. The window an agent acts on gets keyboard focus.
+- **No GPU required.** Windows are rendered on the CPU with Pixman and exported as PNG images.
 
 The compositor part is called **Tessera**, after the small tiles of a mosaic: each
 window is a separate piece.
