@@ -441,25 +441,16 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `WAYLAND_DISPLAY` pointing at the compositor. Their stdin is `/dev/null` and their
   stdout goes to the compositor's stderr, because the compositor's stdin and stdout
   belong to the driver (the MCP connection).
-- A thread per app waits for it to exit, so it doesn't linger as a zombie, and sends
-  the status over a calloop channel, which queues `Event::AppExited` and records it
-  for `Tessera::app_exit`.
-- Apps don't outlive the compositor: each runs in a process group of its own, which
-  gets `SIGTERM` when `Tessera` is dropped, and `PR_SET_PDEATHSIG` (`SIGTERM`) covers
-  the started process when the compositor is killed. The death signal fires when the
-  thread that spawned the app exits, so `spawn` must be called on the event loop's
-  thread. Checked with Chromium: its helper processes go away in both cases.
-- Groups are signalled even after the started process exited, since its children
-  may still run. To never hit a reused PID, they are signalled through a pidfd
-  (`pidfd_send_signal` with `PIDFD_SIGNAL_PROCESS_GROUP`, Linux 6.9), opened before
-  the process can be reaped: it refers to the process, not its number, and fails
-  with `ESRCH` once the group is empty. A pidfd is closed when its app has exited
-  and its group is empty (checked at every exit), so the open ones are about as
-  many as the apps' Wayland connections. Without pidfd support the group is killed
-  by number, and only while the started process hasn't exited. Rejected: not
-  reaping the process until the compositor exits (zombies pile up, and exit
-  statuses would need `waitid` with `WNOWAIT`), and a supervisor process per app
-  that starts it (an extra process each, and more code).
+- Each app runs in a process tree of the `proctree` crate (below), which contains
+  every process it starts. A thread per app reads the tree's events and sends the
+  app's exit status over a calloop channel, which queues `Event::AppExited` and
+  records it for `Tessera::app_exit`.
+- Apps don't outlive the compositor: their trees are terminated when `Tessera` is
+  dropped or its process exits for any reason (`SIGTERM`, then `SIGKILL` after
+  2 s), including processes that detached with `setsid` or a double fork. Checked
+  with the smoke test: no Chromium or GTK process is left. Rejected: process groups
+  with `PR_SET_PDEATHSIG`, used before, which `setsid` escapes and whose death
+  signal fires when the spawning thread exits rather than the process.
 - `start_app` waits for the app: it polls every 20 ms, for up to 5 s, until the
   app's window (`Tessera::app_window`) has drawn, then settles it like an input tool
   (with up to 2 s instead of 1 s, since apps draw a few times while starting) and
@@ -481,6 +472,42 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   handovers would break. The smoke test starts a delayed GTK app and Chromium at
   once, with and without the token, and each gets its own window. Activation
   requests don't change anything else: every window is always activated.
+
+## Process trees (proctree)
+
+- Supervision is a crate of its own, `proctree` (a workspace member, meant to be
+  split out once its API settles), not part of Tessera, and not systemd: depending
+  on systemd brings its opinions and isn't there in containers. Rejected: s6 (keeps
+  services running, but only tracks its direct children, and is managed through a
+  directory layout), `process-wrap` (process groups only), `processkit` (tokio
+  throughout, no subreaper fallback).
+- Each tree has a shim process as its subreaper (`PR_SET_CHILD_SUBREAPER`), between
+  the supervisor and the leader, so orphans stay in the tree and the shim reaps
+  them. Rejected: making the supervising process the subreaper, which would get
+  orphans of every tree as children and couldn't tell them apart, and would reap
+  children that other code in the process waits for.
+- The shim is an ordinary program, started with `std::process::Command`: the
+  supervising program itself, re-executed through `/proc/self/exe` with
+  `--proctree-shim`, if its `main` calls `run_shim_if_requested` first (the
+  compositor and the stdin example do), or else the `proctree-shim` binary, found
+  next to the program or in `PATH` (test binaries, which can't hook `main`).
+  Rejected: forking the shim without exec, which limits it to async-signal-safe
+  code (no allocation, raw system calls) for little gain.
+- The shim gets the leader's command line as arguments, its environment, working
+  directory and stdio as its own, and a Unix socket, inherited at its own fd number
+  (`--socket-fd`): moving it to a fixed number with `dup2` could overwrite the pipe
+  through which `std::process::Command` reports exec errors. Over the socket it
+  reports the leader's start (or exec error), exit status, and the tree becoming
+  empty. When the socket's other end shuts down (the `Tree` dropped, or the
+  supervising process gone), it sends `SIGTERM` to its children as they appear
+  (orphans reparent to it), then `SIGKILL` after the grace period. It runs in a
+  process group of its own, so Ctrl-C meant for the supervisor doesn't stop it.
+- With a cgroup v2 subtree this process may create cgroups in (root, or a delegated
+  systemd unit), each tree also gets a cgroup: exact process lists, `cgroup.kill`
+  and the freezer. Without one, processes are found as the shim's descendants in
+  `/proc` and frozen with `SIGSTOP`. The leader joins its cgroup before exec (the
+  shim stays outside, so freezing and `cgroup.kill` don't reach it); if that fails,
+  the tree goes on without one.
 
 ## stdin driver
 

@@ -24,6 +24,8 @@ use smithay::reexports::{
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // This program is also the shim that supervises each app's processes
+    agent_compositor::run_shim_if_requested();
     init_logging();
 
     let mut event_loop: EventLoop<Tessera> = EventLoop::try_new()?;

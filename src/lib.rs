@@ -53,6 +53,7 @@ pub use input::{
     AxisScroll, InputError, KeyOnKeyboard, MouseButton, Scroll, ScrollSource, check_text,
 };
 pub use manage::WindowError;
+pub use proctree::run_shim_if_requested;
 pub use record::Frame;
 pub use screenshot::{Screenshot, ScreenshotError};
 pub use state::{Commits, Event, Tessera, WindowId, WindowInfo};

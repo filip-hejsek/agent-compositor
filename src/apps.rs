@@ -4,24 +4,15 @@
 use std::{
     collections::HashMap,
     io,
-    os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
-        unix::process::CommandExt,
-    },
-    process::{Command, ExitStatus, Stdio},
+    os::fd::AsFd,
+    process::{Command, ExitStatus},
     thread,
     time::Duration,
 };
 
+use proctree::{Stdio, Supervisor, Tree, TreeEvent};
 use smithay::{
-    reexports::{
-        calloop::channel::Sender,
-        rustix::process::{
-            Pid, PidfdFlags, Signal, getppid, kill_process_group, pidfd_open,
-            set_parent_process_death_signal,
-        },
-        wayland_server::protocol::wl_surface::WlSurface,
-    },
+    reexports::{calloop::channel::Sender, wayland_server::protocol::wl_surface::WlSurface},
     wayland::xdg_activation::{
         XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
     },
@@ -37,6 +28,7 @@ const TOKEN_LIFETIME: Duration = Duration::from_secs(60);
 
 /// The apps started with [`Tessera::spawn`].
 pub(crate) struct Apps {
+    supervisor: Supervisor,
     /// Oldest first.
     started: Vec<StartedApp>,
     /// How each started app that exited did so.
@@ -49,12 +41,8 @@ pub(crate) struct Apps {
 
 struct StartedApp {
     pid: u32,
-    /// Refers to the app's process even after it was reaped, so its process group can
-    /// be signalled without the risk of hitting a reused PID. Closed once the app has
-    /// exited and its group is empty, or if pidfds aren't supported.
-    pidfd: Option<OwnedFd>,
-    /// Whether the app's exit was recorded.
-    exited: bool,
+    /// The app's process and everything it started. Dropping it terminates them.
+    _tree: Tree,
     token: XdgActivationToken,
     /// The ID the next window had when the app was started.
     first_window: WindowId,
@@ -63,36 +51,11 @@ struct StartedApp {
 impl Apps {
     pub(crate) fn new(exit_sender: Sender<(u32, ExitStatus)>) -> Self {
         Self {
+            supervisor: Supervisor::new(),
             started: Vec::new(),
             exits: HashMap::new(),
             activated: HashMap::new(),
             exit_sender,
-        }
-    }
-}
-
-impl Drop for Apps {
-    /// Stops the started apps and the processes they started, as far as they stayed
-    /// in the app's process group.
-    fn drop(&mut self) {
-        for app in &self.started {
-            let result = match &app.pidfd {
-                Some(pidfd) => signal_group(pidfd.as_fd(), libc::SIGTERM),
-                None => Err(io::Error::from_raw_os_error(libc::EINVAL)),
-            };
-            match result {
-                // The group is gone
-                Err(err) if err.raw_os_error() == Some(libc::ESRCH) => {}
-                // No pidfd, or a kernel without PIDFD_SIGNAL_PROCESS_GROUP (before
-                // 6.9): by number, while the app's own process hasn't exited. Its
-                // PID can't have been reused then, unless it was reaped just now.
-                Err(_) if !app.exited => {
-                    if let Some(pid) = Pid::from_raw(app.pid as i32) {
-                        let _ = kill_process_group(pid, Signal::TERM);
-                    }
-                }
-                _ => {}
-            }
         }
     }
 }
@@ -104,64 +67,53 @@ impl Tessera {
     /// The app's stdin is `/dev/null` and its stdout goes to stderr, because a
     /// driver's stdin and stdout are usually its connection. It gets an
     /// activation token (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`), which
-    /// [`Tessera::app_window`] uses to find its window. It runs in a process group of
-    /// its own, which is sent `SIGTERM` when the compositor is dropped (even after
-    /// the app's own process exited, through a pidfd on Linux 6.9 and later), and the
-    /// kernel kills it if the thread that started it exits, so call this from the
-    /// event loop's thread.
+    /// [`Tessera::app_window`] uses to find its window. Only the command's program,
+    /// arguments, environment changes and working directory are used.
+    ///
+    /// The app runs in a process tree (see the `proctree` crate) that contains every
+    /// process it starts, even those that detach from it. Trees need a shim program:
+    /// the driver's `main` should start with [`crate::run_shim_if_requested`],
+    /// unless `proctree-shim` is installed. When the compositor is
+    /// dropped or its process exits, the tree's processes get `SIGTERM`, and those
+    /// still running two seconds later, `SIGKILL`.
     ///
     /// When the app exits, [`Event::AppExited`] is queued, and
     /// [`Tessera::app_exit`] returns its exit status.
-    pub fn spawn(&mut self, mut command: Command) -> io::Result<u32> {
+    pub fn spawn(&mut self, command: Command) -> io::Result<u32> {
         self.activation_state
             .retain_tokens(|_, data| data.timestamp.elapsed() < TOKEN_LIFETIME);
         let (token, _) = self.activation_state.create_external_token(None);
         let token = token.clone();
 
         let stderr = io::stderr().as_fd().try_clone_to_owned()?;
-        // The parent the app should have: this process
-        let parent = Pid::from_raw(std::process::id() as i32);
+        let mut command = proctree::Command::from(&command);
         command
             .env("XDG_ACTIVATION_TOKEN", token.as_str())
             .env("DESKTOP_STARTUP_ID", token.as_str())
-            .stdin(Stdio::null())
-            .stdout(stderr)
-            .process_group(0);
-        // Safety: only async-signal-safe system calls, and no allocation
-        unsafe {
-            command.pre_exec(move || {
-                set_parent_process_death_signal(Some(Signal::TERM))?;
-                // The parent may have exited before the signal was set up
-                if getppid() != parent {
-                    return Err(io::Error::from_raw_os_error(libc::ESRCH));
-                }
-                Ok(())
-            });
-        }
-        let mut child = match command.spawn() {
-            Ok(child) => child,
+            .stdin(Stdio::Null)
+            .stdout(Stdio::Fd(stderr));
+        let mut tree = match self.apps.supervisor.spawn(&mut command) {
+            Ok(tree) => tree,
             Err(err) => {
                 self.activation_state.remove_token(&token);
                 return Err(err);
             }
         };
-        let pid = child.id();
-        // Before the app is reaped, so the pidfd is certainly of this process
-        let pidfd =
-            Pid::from_raw(pid as i32).and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok());
+        let pid = tree.id();
+        let mut events = tree.take_events().expect("a new tree has its events");
         self.apps.started.push(StartedApp {
             pid,
-            pidfd,
-            exited: false,
+            _tree: tree,
             token,
             first_window: self.next_window_id(),
         });
 
-        // Reap the app so it doesn't linger as a zombie
         let exit_sender = self.apps.exit_sender.clone();
         thread::spawn(move || {
-            if let Ok(status) = child.wait() {
-                let _ = exit_sender.send((pid, status));
+            while let Ok(Some(event)) = events.wait() {
+                if let TreeEvent::Exited(status) = event {
+                    let _ = exit_sender.send((pid, status));
+                }
             }
         });
         Ok(pid)
@@ -177,21 +129,6 @@ impl Tessera {
     pub(crate) fn app_exited(&mut self, pid: u32, status: ExitStatus) {
         tracing::info!(pid, %status, "exited");
         self.apps.exits.insert(pid, status);
-        if let Some(app) = (self.apps.started.iter_mut()).rfind(|app| app.pid == pid && !app.exited)
-        {
-            app.exited = true;
-        }
-        // Close the pidfds of apps that are gone with all their processes. Groups that
-        // still have processes are checked again at the next exit.
-        for app in self.apps.started.iter_mut().filter(|app| app.exited) {
-            if app
-                .pidfd
-                .as_ref()
-                .is_some_and(|pidfd| signal_group(pidfd.as_fd(), 0).is_err())
-            {
-                app.pidfd = None;
-            }
-        }
         self.push_event(Event::AppExited { pid, status });
     }
 
@@ -239,28 +176,6 @@ impl Tessera {
 
     pub(crate) fn forget_app_window(&mut self, id: WindowId) {
         self.apps.activated.remove(&id);
-    }
-}
-
-/// Sends a signal to the process group of the process a pidfd refers to, or with
-/// signal 0, checks that the group still has processes. Needs Linux 6.9.
-fn signal_group(pidfd: BorrowedFd<'_>, signal: libc::c_int) -> io::Result<()> {
-    // Not in the libc crate yet
-    const PIDFD_SIGNAL_PROCESS_GROUP: libc::c_uint = 1 << 2;
-    // Safety: a valid pidfd, and no siginfo
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            pidfd.as_raw_fd(),
-            signal,
-            std::ptr::null::<libc::siginfo_t>(),
-            PIDFD_SIGNAL_PROCESS_GROUP,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
     }
 }
 
@@ -333,30 +248,5 @@ mod tests {
         assert!(descends_from(me, me));
         assert!(descends_from(me, parent));
         assert!(!descends_from(parent, me));
-    }
-
-    #[test]
-    fn group_signal_after_reaping() {
-        let mut leader = Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        // A second process in the leader's group. It is this process's child, not an
-        // orphan, so the test reaps it rather than waiting for PID 1 to.
-        let mut member = Command::new("sleep")
-            .arg("30")
-            .process_group(leader.id() as i32)
-            .spawn()
-            .unwrap();
-        let pid = Pid::from_raw(leader.id() as i32).unwrap();
-        let pidfd = pidfd_open(pid, PidfdFlags::empty()).unwrap();
-        leader.kill().unwrap();
-        leader.wait().unwrap();
-        signal_group(pidfd.as_fd(), 0).expect("the group still has the member in it");
-        signal_group(pidfd.as_fd(), libc::SIGTERM).unwrap();
-        member.wait().unwrap();
-        let err = signal_group(pidfd.as_fd(), 0).unwrap_err();
-        assert_eq!(err.raw_os_error(), Some(libc::ESRCH));
     }
 }

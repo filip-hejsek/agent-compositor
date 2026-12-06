@@ -12,10 +12,16 @@ categories = ["gui"]
 # Depends on Smithay from git, so it can't be published to crates.io
 publish = false
 
+[workspace]
+members = ["proctree"]
+# So that the checks in CLAUDE.md cover proctree too
+default-members = [".", "proctree"]
+
 [dependencies]
 base64 = "0.23.1"
 libc = "0.2.191"
 png = "0.18.1"
+proctree = { path = "proctree" }
 rmcp = { version = "3.9.0", features = ["transport-io"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }

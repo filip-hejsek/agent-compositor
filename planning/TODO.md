@@ -50,8 +50,16 @@ the agent layer. Next candidates:
 ## MCP server
 
 - Open question: an HTTP transport, in addition to stdio.
-- An agent portal: an xdg-desktop-portal backend whose file chooser skips the
-  dialog and asks the agent for the path.
+- An agent portal: a file chooser that skips the dialog and asks the agent for the
+  path. Agreed design (not built): Tessera owns `org.freedesktop.portal.Desktop` on
+  its private session bus (task 09's) with zbus and serves `FileChooser` itself, no
+  stock `xdg-desktop-portal` (needs systemd activation, the document portal's FUSE
+  mount and the permission store); calls are matched to clients by the caller's
+  PID; MCP tools answer or cancel pending dialogs. Nothing on the bus is
+  activated: Tessera starts `at-spi-bus-launcher` itself, under `proctree`;
+  dbus-broker with Tessera as its controller only once something needs activation.
+  Later: the Settings portal (color scheme) for testing. Open: a private
+  `XDG_RUNTIME_DIR` per instance, and `GSETTINGS_BACKEND=memory` for apps.
 - Open question: should new windows start at the output size (configured
   maximized-like)? Today apps pick their own size, usually small, which works;
   `resize_window` enlarges one when needed.

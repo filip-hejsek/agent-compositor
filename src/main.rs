@@ -23,6 +23,8 @@ Options:
 const MAX_OUTPUT_PIXELS: i32 = 16384;
 
 fn main() -> ExitCode {
+    // This program is also the shim that supervises each app's processes
+    agent_compositor::run_shim_if_requested();
     let options = match parse_args(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {

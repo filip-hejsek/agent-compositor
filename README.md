@@ -106,8 +106,9 @@ App exited: pid=4242 code=1
 `XDG_RUNTIME_DIR` must be set, because the Wayland socket is created there.
 Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it and an
 xdg-activation token, which tells their windows apart from other apps'. Their stdin
-is `/dev/null` and their stdout goes to the compositor's stderr. They are stopped
-(`SIGTERM`) when the compositor exits.
+is `/dev/null` and their stdout goes to the compositor's stderr. When the compositor
+exits, they and every process they started (even detached ones) get `SIGTERM`, and
+`SIGKILL` two seconds later.
 
 Logs go to stderr. Set `RUST_LOG` (for example `RUST_LOG=debug`) to control them.
 

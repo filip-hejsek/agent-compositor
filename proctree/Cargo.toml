@@ -1,0 +1,24 @@
+[package]
+name = "proctree"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+description = "Starts processes in supervised trees that can't escape: everything they start is reaped, can be listed, signalled, frozen and killed"
+repository = "https://github.com/filip-hejsek/agent-compositor"
+license = "MIT"
+keywords = ["process", "supervisor", "subreaper", "cgroup"]
+categories = ["os::linux-apis"]
+
+[dependencies]
+libc = "0.2.191"
+
+[lints.clippy]
+dbg_macro = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[lints.rust]
+unreachable_pub = "warn"
+missing_docs = "warn"
+
+[dev-dependencies]
+libc = "0.2.191"
