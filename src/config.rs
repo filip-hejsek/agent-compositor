@@ -21,7 +21,9 @@ pub struct Config {
     /// none, so such windows have no title bar in screenshots. Off by default: apps
     /// draw their own, as on GNOME. On adds the `xdg-decoration` and KDE
     /// `server-decoration` protocols, which then default to server-side; clients that
-    /// ask for client-side decorations get them.
+    /// ask for client-side decorations get them, unless
+    /// [`Tessera::set_decoration_mode`](crate::Tessera::set_decoration_mode) says
+    /// otherwise for the window.
     pub server_side_decorations: bool,
 }
 

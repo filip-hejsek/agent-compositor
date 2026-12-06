@@ -41,7 +41,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
   `refresh()`, `now()`, `advance_clock()`, `send_frames()`, `report_commits()`,
   `record_window()`, `add_device()`, `remove_device()`, `cursor()`,
-  `exported_window()`, `text_input()`, `commit_text()`, `set_preedit()`, and the input methods
+  `exported_window()`, `text_input()`, `commit_text()`, `set_preedit()`,
+  `set_decoration_mode()`, `decoration_mode()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `pointer_axis()`,
   `touch()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
   server, `examples/stdin.rs`, the tests) are built only on that API.
@@ -133,8 +134,13 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `Config::server_side_decorations` advertises both, as KDE does, defaulting to
   server-side but granting client-side to clients that ask, as KWin does. Nothing
   is drawn, so such windows have no title bar; that is the point, for testing
-  apps' server-side path. A config option, not a runtime switch, since clients
-  only check at startup.
+  apps' server-side path. Advertising is a config option, not a runtime switch,
+  since clients only look at globals at startup; the mode of one window can be
+  forced at runtime (`Tessera::set_decoration_mode`, `None` to follow the client
+  again), which both protocols can tell clients at any time.
+  `Tessera::decoration_mode` is `None` for windows that use neither protocol.
+  The negotiation is kept per `wl_surface` (`src/decorations.rs`), since KDE's
+  protocol is on surfaces, not toplevels.
 - The cursor the client under the pointer asked for is kept
   (`Tessera::cursor`, Smithay's `CursorImageStatus`): named through
   cursor-shape (Chromium, GTK 4, Qt 6), an image the client drew (GTK 3), or

@@ -95,6 +95,10 @@ use wayland_protocols::{
         xdg_wm_base::{self, XdgWmBase},
     },
 };
+use wayland_protocols_misc::server_decoration::client::{
+    org_kde_kwin_server_decoration::OrgKdeKwinServerDecoration,
+    org_kde_kwin_server_decoration_manager::OrgKdeKwinServerDecorationManager,
+};
 use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_manager_v2::ZwpInputMethodManagerV2, zwp_input_method_v2::ZwpInputMethodV2,
 };
@@ -503,6 +507,8 @@ record_events! {
     ImportedV1(ZxdgImportedV1);
     ImportedV2(ZxdgImportedV2);
     Decoration(ZxdgToplevelDecorationV1);
+    KdeDecorationManager(OrgKdeKwinServerDecorationManager);
+    KdeDecoration(OrgKdeKwinServerDecoration);
     TextInput(ZwpTextInputV3);
     InputMethod(ZwpInputMethodV2);
 }

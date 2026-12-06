@@ -155,6 +155,8 @@ pub struct Tessera {
     pub(crate) cursor: CursorImageStatus,
     /// The content type of the active text input, as it was enabled.
     pub(crate) text_input_content: Option<(ContentHint, ContentPurpose)>,
+    /// Decoration modes of surfaces that use a decoration protocol, or had one set.
+    pub(crate) decorations: crate::decorations::Decorations,
     /// Toplevels exported with `xdg-foreign`.
     pub(crate) foreign: crate::foreign::Foreign,
 
@@ -303,6 +305,7 @@ impl Tessera {
             clipboard: Default::default(),
             cursor: CursorImageStatus::default_named(),
             foreign: Default::default(),
+            decorations: Default::default(),
             text_input_content: None,
 
             compositor_state,

@@ -3,7 +3,7 @@
 
 mod common;
 
-use agent_compositor::{Config, Viewport};
+use agent_compositor::{Config, DecorationMode, Viewport};
 use common::{Harness, Received, TestClient, TestWindow};
 use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 use smithay::utils::Rectangle;
@@ -28,6 +28,10 @@ use wayland_protocols::{
             zxdg_importer_v2::ZxdgImporterV2,
         },
     },
+};
+use wayland_protocols_misc::server_decoration::client::{
+    org_kde_kwin_server_decoration as kde_decoration,
+    org_kde_kwin_server_decoration_manager::OrgKdeKwinServerDecorationManager,
 };
 
 /// Gives a window a 100×100 buffer.
@@ -231,10 +235,79 @@ fn server_side_decorations_can_be_claimed() {
     use zxdg_toplevel_decoration_v1::Mode;
     assert_eq!(modes(&mut client), [WEnum::Value(Mode::ServerSide)]);
 
+    assert_eq!(
+        harness.state.decoration_mode(window.id),
+        Some(DecorationMode::ServerSide)
+    );
+
     // Clients that insist get client-side decorations, as on KDE
     decoration.set_mode(Mode::ClientSide);
     harness.roundtrip(&mut client);
     assert_eq!(modes(&mut client), [WEnum::Value(Mode::ClientSide)]);
+
+    // Unless the mode is set for the window
+    harness
+        .state
+        .set_decoration_mode(window.id, Some(DecorationMode::ServerSide))
+        .unwrap();
+    harness.roundtrip(&mut client);
+    assert_eq!(modes(&mut client), [WEnum::Value(Mode::ServerSide)]);
+    // and stays so, which isn't sent again
+    decoration.set_mode(Mode::ClientSide);
+    harness.roundtrip(&mut client);
+    assert_eq!(modes(&mut client), []);
+    assert_eq!(
+        harness.state.decoration_mode(window.id),
+        Some(DecorationMode::ServerSide)
+    );
+
+    // Unsetting it goes back to what the client asked for
+    harness.state.set_decoration_mode(window.id, None).unwrap();
+    harness.roundtrip(&mut client);
+    assert_eq!(modes(&mut client), [WEnum::Value(Mode::ClientSide)]);
+    assert_eq!(
+        harness.state.decoration_mode(window.id),
+        Some(DecorationMode::ClientSide)
+    );
+}
+
+#[test]
+fn kde_decorations_follow_the_same_modes() {
+    let mut harness = Harness::with_config(Config {
+        server_side_decorations: true,
+        ..Config::default()
+    });
+    let mut client = harness.connect();
+    let window = harness.create_window(&mut client);
+    assert_eq!(harness.state.decoration_mode(window.id), None);
+    let manager: OrgKdeKwinServerDecorationManager = client.bind(1..=1);
+    let decoration = manager.create(&window.surface, &client.qh, ());
+    harness.roundtrip(&mut client);
+    let modes = |client: &mut TestClient| -> Vec<_> {
+        (client.take_received().into_iter())
+            .filter_map(|received| match received {
+                Received::KdeDecoration(_, kde_decoration::Event::Mode { mode }) => Some(mode),
+                _ => None,
+            })
+            .collect()
+    };
+    use kde_decoration::Mode;
+    assert_eq!(modes(&mut client), [WEnum::Value(Mode::Server)]);
+
+    decoration.request_mode(Mode::Client);
+    harness.roundtrip(&mut client);
+    assert_eq!(modes(&mut client), [WEnum::Value(Mode::Client)]);
+
+    harness
+        .state
+        .set_decoration_mode(window.id, Some(DecorationMode::ServerSide))
+        .unwrap();
+    harness.roundtrip(&mut client);
+    assert_eq!(modes(&mut client), [WEnum::Value(Mode::Server)]);
+    assert_eq!(
+        harness.state.decoration_mode(window.id),
+        Some(DecorationMode::ServerSide)
+    );
 }
 
 #[test]

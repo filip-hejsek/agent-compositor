@@ -30,6 +30,7 @@ mod clients;
 mod clipboard;
 mod commits;
 mod config;
+mod decorations;
 mod devices;
 mod foreign;
 mod handlers;
@@ -50,6 +51,7 @@ pub use clients::{ClientId, ClientInfo, ClientState};
 pub use clipboard::{ClipboardError, ClipboardText, Selection, read_clipboard};
 pub use commits::{BufferChange, Commit, Damage, SurfaceBuffer, SurfaceRole, Viewport};
 pub use config::{Config, FrameClock};
+pub use decorations::DecorationMode;
 pub use devices::InputDevice;
 pub use input::{
     AxisScroll, InputError, KeyOnKeyboard, MouseButton, Scroll, ScrollSource, check_text,
