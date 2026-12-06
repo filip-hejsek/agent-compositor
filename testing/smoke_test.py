@@ -1,6 +1,7 @@
 """Drives both test apps through the MCP server and checks what they received.
 
-Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
+Run from anywhere, after `cargo build` (see README.md); it builds gtk-test-app when the
+binary is missing or older than its source:
 
     python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard|scale|cli]...
 
@@ -87,7 +88,7 @@ def test_gtk():
         c.call("left_click", window_id=wid, coordinate=[200, 85])
         check("left_click", "APP button clicked 1" in app_lines())
         r = c.call("cursor_position", window_id=wid)
-        check("cursor_position", r["content"][0]["text"] == "X=200, Y=85")
+        check("cursor_position", texts(r) == ["X=200, Y=85", "Cursor: default"])
         r = c.call("left_mouse_up", window_id=wid)
         check("left_mouse_up without left_mouse_down is an error", r.get("isError"))
 
@@ -113,7 +114,13 @@ def test_gtk():
             scroll_direction="down",
             scroll_amount=3,
         )
-        check("scroll", "APP scroll 75" in app_lines())
+        # One click is 1.5 of GTK's scroll units (wl_pointer.axis 15, which GTK
+        # divides by 10), a unit being 25 for the list's page size of 125
+        scrolled = [line for line in app_lines() if line.startswith("APP scroll ")]
+        check(
+            f"scroll ({scrolled})",
+            scrolled == ["APP scroll 37", "APP scroll 75", "APP scroll 112"],
+        )
 
         r = c.call("left_click", window_id=wid, coordinate=[20, 13], screenshot=True)
         check("click with a screenshot", save_image(r, "gtk-menu.png"))
@@ -695,7 +702,10 @@ def test_scale():
         with open(log) as f:
             check("scale 2: click lands", "APP button clicked 1" in f.read())
         r = c.call("cursor_position", window_id=wid)
-        check("scale 2: cursor_position", texts(r) == ["X=400, Y=170"])
+        check(
+            "scale 2: cursor_position",
+            texts(r) == ["X=400, Y=170", "Cursor: default"],
+        )
 
         r = c.call("start_app", program="./chromium.sh", screenshot=True)
         cid = r["structuredContent"]["window"]["id"]
@@ -913,6 +923,25 @@ TESTS = {
     "cli": test_cli,
 }
 
+
+def build_gtk_test_app():
+    """Builds gtk-test-app if it is missing or older than its source, so that a stale
+    binary can't fail the checks that depend on its layout."""
+    binary = os.path.join(HERE, "gtk-test-app")
+    source = binary + ".c"
+    if os.path.exists(binary) and os.path.getmtime(binary) >= os.path.getmtime(source):
+        return
+    print("building gtk-test-app")
+    flags = subprocess.run(
+        ["pkg-config", "--cflags", "--libs", "gtk+-3.0"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    subprocess.run(["cc", "-o", binary, source, *flags], check=True)
+
+
+build_gtk_test_app()
 for name in sys.argv[1:] or TESTS:
     print(name)
     TESTS[name]()

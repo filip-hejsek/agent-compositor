@@ -28,13 +28,14 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
 
 ```sh
 cargo build
-cc -o testing/gtk-test-app testing/gtk-test-app.c $(pkg-config --cflags --libs gtk+-3.0)
 export XDG_RUNTIME_DIR=$(mktemp -d /tmp/xdg.XXXX)
 python3 testing/smoke_test.py      # or: smoke_test.py start_app / gtk / notes / ...
 ```
 
-Logs and screenshots are written to the current directory, so run it from a scratch
-directory if you don't want them in the checkout.
+The smoke test builds `testing/gtk-test-app` when it is missing or older than its
+source (by hand: `cc -o testing/gtk-test-app testing/gtk-test-app.c $(pkg-config
+--cflags --libs gtk+-3.0)`). Logs and screenshots are written to the current
+directory, so run it from a scratch directory if you don't want them in the checkout.
 
 For a one-off experiment, write a short script:
 

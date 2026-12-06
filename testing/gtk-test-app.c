@@ -105,7 +105,7 @@ int main(int argc, char **argv) {
     gtk_box_pack_start(GTK_BOX(box), button, FALSE, FALSE, 0);
 
     GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
-    // A fixed height, so that the wheel step (the page size to the power 2/3, 25
+    // A fixed height, so that the scroll unit (the page size to the power 2/3, 25
     // here) doesn't depend on the fonts
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scrolled), 125);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scrolled), 125);

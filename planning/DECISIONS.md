@@ -24,6 +24,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   protocol requests can show is tested in `tests/` with `wayland-client` clients on
   socketpairs. Those tests need `XDG_RUNTIME_DIR`, since `Tessera::new` opens the
   listening socket.
+- `smoke_test.py` builds `gtk-test-app` when the binary is older than its source:
+  checks that depend on its layout must not run against an older build.
 - The `tests/` harness (`tests/common/`) runs the compositor and its clients on the
   test's thread, in lockstep: `Harness::roundtrip` dispatches the compositor and a
   client (non-blocking reads) until the client's `wl_display.sync` is done, so a
