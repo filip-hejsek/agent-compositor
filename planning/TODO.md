@@ -19,8 +19,6 @@ the agent layer. Next candidates:
   gestures and hotplug build on. Open question: whether the one-seat decision changes
   for the core, since explicit seats make several possible, but toolkit multi-seat
   support is uneven.
-- Frames of recorded windows for changes without a commit (a popup or subsurface
-  destroyed), which now wait for the window's next commit.
 - An agent interface (MCP tools) to commit reports, recordings and the manual clock,
   once it's clear what agents need from them.
 - Open question: one crate with modules, or a workspace (`tessera` +

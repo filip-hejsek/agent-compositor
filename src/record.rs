@@ -11,8 +11,8 @@
 //! changed their place in the stack or went away. So a frame's damage covers the
 //! clients' damage, and can be more.
 //!
-//! Frames are rendered after commits, so changes without a commit (a popup or
-//! subsurface destroyed) show up at the window's next commit.
+//! Frames are rendered after commits, and, for changes without a commit (a popup or
+//! subsurface destroyed), after the batch of client requests that made them.
 
 use std::time::Duration;
 
@@ -41,7 +41,8 @@ pub struct Frame {
     /// What changed since the window's previous frame, in the image's pixels (see the
     /// module docs): the whole image in its first frame, and when its size changed.
     pub damage: Vec<Rectangle<i32, Physical>>,
-    /// The compositor's clock ([`Tessera::now`]) at the commit.
+    /// The compositor's clock ([`Tessera::now`]) when the frame was rendered: at the
+    /// commit, or after the requests that changed the window without one.
     pub time: Duration,
 }
 
@@ -55,7 +56,9 @@ pub(crate) struct Recorder {
 impl Tessera {
     /// Starts or stops recording a window. While it is recorded, every commit that
     /// changes what it shows (on any of its surfaces) is followed by an
-    /// [`Event::Frame`] with an image of the window.
+    /// [`Event::Frame`] with an image of the window. So is every batch of client
+    /// requests that changed it without a commit, such as destroying a popup or a
+    /// subsurface, once the window has had its first frame.
     ///
     /// Frames are full images, so a busy window produces a lot of data; drivers
     /// should take events often.
@@ -79,9 +82,29 @@ impl Tessera {
         let Some(id) = self.window_of_surface(surface) else {
             return;
         };
-        if !self.recorders.contains_key(&id) {
-            return;
+        if self.recorders.contains_key(&id) {
+            self.record_window_frame(id);
         }
+    }
+
+    /// Records frames of recorded windows that changed without a commit, such as by a
+    /// popup or subsurface being destroyed. To be called after each batch of client
+    /// requests: changes followed by a commit of the window are in that commit's
+    /// frame already, so only those without one get a frame here. Windows without a
+    /// frame yet get their first at a commit, as before.
+    pub(crate) fn record_changes_without_commit(&mut self) {
+        let mut ids: Vec<WindowId> = (self.recorders.iter())
+            .filter(|(_, recorder)| recorder.image.is_some())
+            .map(|(&id, _)| id)
+            .collect();
+        ids.sort_by_key(|id| id.0);
+        for id in ids {
+            self.record_window_frame(id);
+        }
+    }
+
+    /// Records a frame of a recorded window, if anything changed since its previous one.
+    fn record_window_frame(&mut self, id: WindowId) {
         match self.render_frame(id) {
             Ok(Some(frame)) => self.push_event(Event::Frame(frame)),
             Ok(None) => {}

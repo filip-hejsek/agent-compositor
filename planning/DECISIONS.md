@@ -132,7 +132,13 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   surfaces are, plus whole surfaces that appeared, moved, changed their stacking
   (adding a subsurface above the toplevel damages the whole toplevel) or went away.
   Frames are full images, not diffs, which is simplest for tests. Changes without a
-  commit (a popup or subsurface destroyed) show up at the next commit.
+  commit (a popup or subsurface destroyed, which Smithay has no callback for) get a
+  frame after the batch of client requests that made them: every recorded window
+  is rendered again then, and gets a frame only if its tracker finds damage, so
+  changes followed by a commit are in that commit's frame alone. Windows without a
+  frame yet are left to their first commit, so a recording still starts at a commit.
+  Windows' cached bounding boxes are refreshed after each batch too, since a
+  destroyed subsurface may have extended one.
 
 ## Rendering and screenshots
 

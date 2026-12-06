@@ -64,7 +64,8 @@ pub enum Event {
     /// [`Tessera::report_commits`].
     Committed(Commit),
     /// A window recorded with [`Tessera::record_window`] changed. Comes after the
-    /// commits that changed it.
+    /// commits that changed it, or after the other events of the client requests
+    /// that changed it without a commit.
     Frame(Frame),
 }
 
@@ -278,6 +279,17 @@ impl Tessera {
         let _ = self.display_handle.flush_clients();
     }
 
+    /// Catches up with what a batch of client requests changed without a commit, such
+    /// as destroying a subsurface or popup.
+    fn requests_dispatched(&mut self) {
+        // Windows cache their bounding box at commits, which a destroyed subsurface
+        // may have extended
+        for window in &self.windows {
+            window.on_commit();
+        }
+        self.record_changes_without_commit();
+    }
+
     /// Sends frame callbacks to all windows, at the clock's time, so clients know
     /// they can draw, and tells clients that asked for presentation feedback that
     /// what they committed since the previous frame was shown now. With
@@ -486,6 +498,7 @@ impl Tessera {
                             .dispatch_clients(state.borrow_mut())
                             .unwrap();
                     }
+                    state.borrow_mut().requests_dispatched();
                     Ok(PostAction::Continue)
                 },
             )
