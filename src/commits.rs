@@ -18,6 +18,7 @@ use smithay::{
         },
         seat::CURSOR_IMAGE_ROLE,
         shell::xdg::{XDG_POPUP_ROLE, XDG_TOPLEVEL_ROLE},
+        viewporter::ViewportCachedState,
     },
 };
 
@@ -70,16 +71,28 @@ pub enum BufferChange {
 }
 
 /// A surface's buffer: its size in buffer pixels, and how it maps to the surface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceBuffer {
     pub size: Size<i32, Buffer>,
     /// Buffer pixels per logical pixel (`wl_surface.set_buffer_scale`).
     pub scale: i32,
     pub transform: Transform,
+    /// How the buffer is cropped and scaled, if the client set a viewport.
+    pub viewport: Option<Viewport>,
+}
+
+/// The part of a buffer a surface shows, and the size it is stretched to
+/// (`wp_viewport`), after the buffer's scale and transform.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport {
+    /// The part of the buffer shown (`wp_viewport.set_source`), or all of it.
+    pub source: Rectangle<f64, Logical>,
+    /// The surface's size (`wp_viewport.set_destination`), or the source's.
+    pub size: Size<i32, Logical>,
 }
 
 /// A commit of a surface, reported when its state was applied.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Commit {
     /// The surface. A client's `wl_surface` has the same protocol ID
     /// (`Resource::id().protocol_id()`) while it exists.
@@ -99,16 +112,26 @@ pub struct Commit {
 
 impl Commit {
     /// The damage in surface-local logical coordinates. Buffer damage is converted
-    /// with the buffer's scale and transform, and rounded out to whole logical pixels;
-    /// it is left out if the surface has no buffer.
+    /// with the buffer's scale, transform and viewport, and rounded out to whole
+    /// logical pixels; it is left out if the surface has no buffer.
     pub fn surface_damage(&self) -> Vec<Rectangle<i32, Logical>> {
         (self.damage.iter())
             .filter_map(|damage| match *damage {
                 Damage::Surface(rect) => Some(rect),
                 Damage::Buffer(rect) => self.current_buffer.map(|buffer| {
-                    rect.to_f64()
-                        .to_logical(buffer.scale as f64, buffer.transform, &buffer.size.to_f64())
-                        .to_i32_up()
+                    let mut rect = rect.to_f64().to_logical(
+                        buffer.scale as f64,
+                        buffer.transform,
+                        &buffer.size.to_f64(),
+                    );
+                    if let Some(Viewport { source, size }) = buffer.viewport {
+                        let (sx, sy) =
+                            (size.w as f64 / source.size.w, size.h as f64 / source.size.h);
+                        let offset = rect.loc - source.loc;
+                        rect.loc = (offset.x * sx, offset.y * sy).into();
+                        rect.size = (rect.size.w * sx, rect.size.h * sy).into();
+                    }
+                    rect.to_i32_up()
                 }),
             })
             .collect()
@@ -174,10 +197,16 @@ fn applied_commit(surface: &WlSurface, states: &SurfaceData, time: Duration) -> 
     }
     let current_buffer = (states.data_map.get::<RendererSurfaceStateUserData>()).and_then(|data| {
         let data = data.lock().unwrap();
+        let viewport = *states.cached_state.get::<ViewportCachedState>().current();
+        let view = data.view()?;
         Some(SurfaceBuffer {
             size: buffer_dimensions(data.buffer()?)?,
             scale: data.buffer_scale(),
             transform: data.buffer_transform(),
+            viewport: (viewport.src.is_some() || viewport.dst.is_some()).then_some(Viewport {
+                source: view.src,
+                size: view.dst,
+            }),
         })
     });
     let buffer = (requests.iter().rev())

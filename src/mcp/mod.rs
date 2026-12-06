@@ -31,6 +31,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use smithay::{
     backend::input::ButtonState,
+    input::pointer::CursorImageStatus,
     reexports::{
         calloop::{
             EventLoop,
@@ -240,6 +241,9 @@ fn describe_event(state: &Tessera, event: &Event) -> Option<String> {
                 if let Some(parent) = info.parent {
                     line += &format!(" parent={parent}");
                 }
+                if info.modal {
+                    line += " modal";
+                }
                 if let Some(pid) = info.pid {
                     line += &format!(" pid={pid}");
                 }
@@ -333,6 +337,9 @@ struct WindowEntry {
     size: Option<[u32; 2]>,
     /// The ID of the window this one is a dialog of.
     parent: Option<u64>,
+    /// Whether the window is a modal dialog, which the app expects closed before
+    /// its parent is used again. Only some apps say so (GTK 4).
+    modal: bool,
     /// Whether a menu or other popup is open in the window.
     has_popups: bool,
 }
@@ -961,20 +968,44 @@ impl Server {
     }
 
     /// Returns the pointer's position in a window as 'X=…, Y=…', in the pixel space of
-    /// that window's latest screenshot: where it was last moved or clicked.
+    /// that window's latest screenshot: where it was last moved or clicked. If the
+    /// pointer is in the window now and the app named its cursor, a second line says
+    /// which, such as 'Cursor: text' over a text field or 'Cursor: pointer' over a
+    /// link (CSS cursor names), or 'Cursor: hidden'.
     #[tool(annotations(read_only_hint = true))]
     async fn cursor_position(
         &self,
         Parameters(params): Parameters<WindowParams>,
     ) -> Result<CallToolResult, McpError> {
         let id = WindowId(params.window_id);
-        let position = self.run(move |state| state.pointer_position(id)).await?;
-        Ok(match position {
-            Ok(position) => CallToolResult::success(vec![ContentBlock::text(format!(
-                "X={}, Y={}",
-                position.x.round(),
-                position.y.round()
-            ))]),
+        let result = self
+            .run(move |state| {
+                let position = state.pointer_position(id)?;
+                let tessera = state.tessera();
+                let in_window =
+                    (tessera.pointer_location()).is_some_and(|(window, _)| window == id);
+                let cursor = match tessera.cursor() {
+                    _ if !in_window => None,
+                    CursorImageStatus::Named(icon) => Some(icon.name()),
+                    CursorImageStatus::Hidden => Some("hidden"),
+                    // An image the app drew, which has no name
+                    CursorImageStatus::Surface(_) => None,
+                };
+                Ok::<_, crate::agent::InputError>((position, cursor))
+            })
+            .await?;
+        Ok(match result {
+            Ok((position, cursor)) => {
+                let mut content = vec![ContentBlock::text(format!(
+                    "X={}, Y={}",
+                    position.x.round(),
+                    position.y.round()
+                ))];
+                if let Some(cursor) = cursor {
+                    content.push(ContentBlock::text(format!("Cursor: {cursor}")));
+                }
+                CallToolResult::success(content)
+            }
             Err(err) => tool_error(err.to_string()),
         })
     }
@@ -1172,6 +1203,7 @@ fn window_entry(info: crate::WindowInfo, size: Option<Size<i32, Physical>>) -> W
         pid: info.pid,
         size: size.map(|size| [size.w as u32, size.h as u32]),
         parent: info.parent.map(|parent| parent.0),
+        modal: info.modal,
         has_popups: info.has_popups,
     }
 }

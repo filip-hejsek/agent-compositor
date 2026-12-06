@@ -31,6 +31,7 @@ mod clipboard;
 mod commits;
 mod config;
 mod devices;
+mod foreign;
 mod handlers;
 mod input;
 mod manage;
@@ -46,7 +47,7 @@ mod touch;
 
 pub use clients::{ClientId, ClientInfo, ClientState};
 pub use clipboard::{ClipboardError, ClipboardText, Selection, read_clipboard};
-pub use commits::{BufferChange, Commit, Damage, SurfaceBuffer, SurfaceRole};
+pub use commits::{BufferChange, Commit, Damage, SurfaceBuffer, SurfaceRole, Viewport};
 pub use config::{Config, FrameClock};
 pub use devices::InputDevice;
 pub use input::{

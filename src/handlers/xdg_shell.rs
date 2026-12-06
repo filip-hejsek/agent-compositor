@@ -3,15 +3,19 @@ use smithay::{
         PopupKind, PopupManager, Window, find_popup_root_surface, get_popup_toplevel_coords,
     },
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+            shell::server::xdg_toplevel,
+        },
         wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
     },
     utils::Serial,
     wayland::{
         compositor::with_states,
+        shell::kde::decoration::{KdeDecorationHandler, KdeDecorationState},
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
+            XdgToplevelSurfaceData, decoration::XdgDecorationHandler, dialog::XdgDialogHandler,
         },
     },
 };
@@ -42,6 +46,7 @@ impl XdgShellHandler for Tessera {
         else {
             return;
         };
+        self.unexport_surface(surface.wl_surface());
         let window = self.windows.remove(index);
         let id = window_id(&window);
         if self
@@ -92,6 +97,38 @@ impl XdgShellHandler for Tessera {
 
     fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
         // Popup grabs aren't implemented yet (see planning/TODO.md)
+    }
+}
+
+impl XdgDialogHandler for Tessera {}
+
+// Decorations are server-side, unless a client asks otherwise. Only with
+// `Config::server_side_decorations`, which creates the globals.
+impl XdgDecorationHandler for Tessera {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        set_decoration_mode(&toplevel, DecorationMode::ServerSide);
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        set_decoration_mode(&toplevel, mode);
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        set_decoration_mode(&toplevel, DecorationMode::ServerSide);
+    }
+}
+
+fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
+    toplevel.with_pending_state(|state| state.decoration_mode = Some(mode));
+    if toplevel.is_initial_configure_sent() {
+        toplevel.send_pending_configure();
+    }
+}
+
+// The default answers every request with the mode asked for
+impl KdeDecorationHandler for Tessera {
+    fn kde_decoration_state(&self) -> &KdeDecorationState {
+        self.kde_decoration_state.as_ref().unwrap()
     }
 }
 

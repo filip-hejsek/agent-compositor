@@ -10,24 +10,31 @@ pub struct Config {
     /// The output's size in logical pixels, the largest a window can be.
     pub output_size: Size<i32, Logical>,
     /// The output's scale: pixels per logical pixel, which clients draw their buffers
-    /// at. Only integer scales: fractional ones would need `wp_fractional_scale_v1`
-    /// and `wp_viewporter`.
+    /// at. Only integer scales: fractional ones would need `wp_fractional_scale_v1`.
     pub scale: i32,
     /// When windows are told to draw, and what the compositor's clock shows.
     pub frame_clock: FrameClock,
     /// The input devices plugged in at the start.
     pub devices: &'static [InputDevice],
+    /// Whether the compositor says it draws window decorations (title bars and
+    /// borders), as KDE does, so apps that support it leave theirs out. It draws
+    /// none, so such windows have no title bar in screenshots. Off by default: apps
+    /// draw their own, as on GNOME. On adds the `xdg-decoration` and KDE
+    /// `server-decoration` protocols, which then default to server-side; clients that
+    /// ask for client-side decorations get them.
+    pub server_side_decorations: bool,
 }
 
 impl Default for Config {
     /// A 1280×720 output at scale 1, with frames on a timer ([`FrameClock::Timer`]),
-    /// and a pointer and a keyboard.
+    /// a pointer and a keyboard, and client-side decorations.
     fn default() -> Self {
         Self {
             output_size: (1280, 720).into(),
             scale: 1,
             frame_clock: FrameClock::Timer,
             devices: &[InputDevice::Pointer, InputDevice::Keyboard],
+            server_side_decorations: false,
         }
     }
 }

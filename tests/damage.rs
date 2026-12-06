@@ -40,6 +40,7 @@ fn buffer(width: i32, height: i32, scale: i32) -> Option<SurfaceBuffer> {
         size: (width, height).into(),
         scale,
         transform: Transform::Normal,
+        viewport: None,
     })
 }
 

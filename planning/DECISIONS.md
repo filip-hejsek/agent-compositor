@@ -40,7 +40,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `request_clipboard()`, `take_events()`, `window_info()`, `commits()`,
   `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
   `refresh()`, `now()`, `advance_clock()`, `send_frames()`, `report_commits()`,
-  `record_window()`, `add_device()`, `remove_device()`, and the input methods
+  `record_window()`, `add_device()`, `remove_device()`, `cursor()`,
+  `exported_window()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `pointer_axis()`,
   `touch()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
   server, `examples/stdin.rs`, the tests) are built only on that API.
@@ -85,8 +86,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - Only integer scales (1 to 4), set on the output as `Scale::Integer`; clients learn
   it from `wl_output.scale` (`wl_compositor` stays at version 5, so no
   `preferred_buffer_scale`). Fractional scales were rejected: they need
-  `wp_fractional_scale_v1` and `wp_viewporter`, which are more trouble than they are
-  worth.
+  `wp_fractional_scale_v1`, which is more trouble than it is worth.
 - No window manager: each toplevel is laid out on its own at the output's top-left
   corner, together with its subsurfaces and popups. Windows don't overlap, stack or
   move. Apps should still behave as they would on a regular desktop compositor.
@@ -102,6 +102,35 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (`/proc/<pid>/comm`) and windows.
 - Every toplevel is marked activated, since each is the only window on its own
   screen. Screenshots then show windows as focused, whichever has keyboard focus.
+- Protocols are those a desktop compositor commonly has, so apps take the code
+  paths they take there: besides the core ones, xdg-output, primary selection,
+  xdg-activation, presentation-time, xdg-foreign (v1 and v2), xdg-dialog,
+  cursor-shape, viewporter and single-pixel-buffer (both drawn by Smithay's
+  renderer). Rejected for now: linux-dmabuf (rendering is Pixman-only and clients
+  fall back to shm), security-context, idle-inhibit, fractional-scale (above).
+- xdg-foreign is Tessera's own (`src/foreign.rs`), not Smithay's: Smithay has only
+  v2, which GTK 3 lacks, and no way to look a handle up, which the portal needs
+  for a request's `wayland:<handle>` parent (`Tessera::exported_window`). Both
+  versions share one handle table, so a handle exported with one can be imported
+  with the other. Handles are 128 random bits, so clients can't guess others'.
+  `set_parent_of` sets the toplevel's parent, as `xdg_toplevel.set_parent` does,
+  so `WindowInfo::parent` shows it; revoking the handle (destroying the export or
+  the window) or destroying the import unsets it, and imports are sent
+  `destroyed`.
+- `WindowInfo::modal` comes from xdg-dialog (`set_modal`), which only some apps
+  send (GTK 4); `list_windows` shows it and the new window note says `modal`.
+- Decorations are client-side by default, as on GNOME: neither xdg-decoration nor
+  KDE's server-decoration (which GTK uses) is advertised.
+  `Config::server_side_decorations` advertises both, as KDE does, defaulting to
+  server-side but granting client-side to clients that ask, as KWin does. Nothing
+  is drawn, so such windows have no title bar; that is the point, for testing
+  apps' server-side path. A config option, not a runtime switch, since clients
+  only check at startup.
+- The cursor the client under the pointer asked for is kept
+  (`Tessera::cursor`, Smithay's `CursorImageStatus`): named through
+  cursor-shape (Chromium, GTK 4, Qt 6), an image the client drew (GTK 3), or
+  hidden. Smithay resets it to the default arrow when the pointer changes
+  surface. Cursor images aren't rendered or captured.
 - `WindowCreated` is reported at the window's first commit, not when the toplevel is
   created, so that its title and app ID are already known. Windows that never commit
   are never announced, and neither is their destruction.
@@ -114,7 +143,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   then its subsurfaces, breadth first. Each report has the surface (the
   server-side `WlSurface`; tests match it to theirs by protocol ID), its role, its
   window (`None` for cursors and surfaces without a role), whether a buffer was
-  attached or removed, the buffer the surface then has (size, scale, transform),
+  attached or removed, the buffer the surface then has (size, scale, transform,
+  viewport if the client set one),
   the damage exactly as sent, both kinds in order, and the clock's time.
   `Commit::surface_damage` converts it to surface coordinates. The damage is read
   from the pending state in a pre-commit hook, so a report has exactly its own
@@ -270,7 +300,10 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The input tools copy the names and parameters of Anthropic's computer use tool
   (`computer_toolset_20260801`), with a `window_id` added, because Claude is trained
   on them. All of them exist. `cursor_position` returns `X=…, Y=…` in
-  screenshot pixels, rounded. `left_mouse_down` and `left_mouse_up` act at the
+  screenshot pixels, rounded, then, if the pointer is in the window and the app
+  named its cursor, a second text block `Cursor: <CSS name>` (or `hidden`): a
+  free signal of what is under the pointer (`text`, `pointer` over links). The
+  first block stays exactly as in the computer use tool. `left_mouse_down` and `left_mouse_up` act at the
   pointer's position, as in the computer use tool. `hold_key` and `wait` take
   durations in seconds as floats, more than 0 and at most 300 (the computer use
   tool's limit), checked in code since `schemars(range)` only documents them.

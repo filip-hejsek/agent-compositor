@@ -54,6 +54,10 @@ use wayland_client::{
     },
 };
 use wayland_protocols::{
+    wp::cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    },
     wp::presentation_time::client::{
         wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
     },
@@ -62,6 +66,23 @@ use wayland_protocols::{
         zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
         zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
         zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+    },
+    wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+    wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    xdg::decoration::zv1::client::{
+        zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+        zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+    },
+    xdg::dialog::v1::client::{xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1},
+    xdg::foreign::{
+        zv1::client::{
+            zxdg_exported_v1::ZxdgExportedV1, zxdg_exporter_v1::ZxdgExporterV1,
+            zxdg_imported_v1::ZxdgImportedV1, zxdg_importer_v1::ZxdgImporterV1,
+        },
+        zv2::client::{
+            zxdg_exported_v2::ZxdgExportedV2, zxdg_exporter_v2::ZxdgExporterV2,
+            zxdg_imported_v2::ZxdgImportedV2, zxdg_importer_v2::ZxdgImporterV2,
+        },
     },
     xdg::shell::client::{
         xdg_popup::XdgPopup,
@@ -471,6 +492,11 @@ record_events! {
     XdgSurface(XdgSurface);
     Toplevel(XdgToplevel);
     Popup(XdgPopup);
+    ExportedV1(ZxdgExportedV1);
+    ExportedV2(ZxdgExportedV2);
+    ImportedV1(ZxdgImportedV1);
+    ImportedV2(ZxdgImportedV2);
+    Decoration(ZxdgToplevelDecorationV1);
 }
 
 // Interfaces without events
@@ -482,6 +508,18 @@ delegate_noop!(ClientState: WlSubsurface);
 delegate_noop!(ClientState: WlDataDeviceManager);
 delegate_noop!(ClientState: ZwpPrimarySelectionDeviceManagerV1);
 delegate_noop!(ClientState: XdgPositioner);
+delegate_noop!(ClientState: ZxdgExporterV1);
+delegate_noop!(ClientState: ZxdgExporterV2);
+delegate_noop!(ClientState: ZxdgImporterV1);
+delegate_noop!(ClientState: ZxdgImporterV2);
+delegate_noop!(ClientState: XdgWmDialogV1);
+delegate_noop!(ClientState: XdgDialogV1);
+delegate_noop!(ClientState: WpCursorShapeManagerV1);
+delegate_noop!(ClientState: WpCursorShapeDeviceV1);
+delegate_noop!(ClientState: ZxdgDecorationManagerV1);
+delegate_noop!(ClientState: WpViewporter);
+delegate_noop!(ClientState: WpViewport);
+delegate_noop!(ClientState: WpSinglePixelBufferManagerV1);
 // Only lists formats, which the harness doesn't check
 delegate_noop!(ClientState: ignore WlShm);
 

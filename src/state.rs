@@ -13,7 +13,7 @@ use smithay::{
         PopupManager, Window, find_popup_root_surface, space::SpaceElement,
         utils::OutputPresentationFeedback,
     },
-    input::{Seat, SeatState},
+    input::{Seat, SeatState, pointer::CursorImageStatus},
     output::Output,
     reexports::{
         calloop::{
@@ -22,17 +22,26 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
+        wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationMode,
         wayland_server::{Display, DisplayHandle, protocol::wl_surface::WlSurface},
     },
     utils::{Clock, Logical, Monotonic, Physical, Point, Size},
     wayland::{
         compositor::{CompositorState, get_parent, with_states},
+        cursor_shape::CursorShapeManagerState,
         output::OutputManagerState,
         presentation::{PresentationState, Refresh},
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
-        shell::xdg::{XdgShellState, XdgToplevelSurfaceData},
+        shell::kde::decoration::KdeDecorationState,
+        shell::xdg::{
+            XdgShellState, XdgToplevelSurfaceData,
+            decoration::XdgDecorationState,
+            dialog::{ToplevelDialogHint, XdgDialogState},
+        },
         shm::ShmState,
+        single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
+        viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
     },
 };
@@ -50,7 +59,7 @@ impl fmt::Display for WindowId {
 }
 
 /// Something that happened in the compositor, for the driver to report.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// A window made its first commit, so its initial title and app ID are known.
     WindowCreated(WindowId),
@@ -94,6 +103,10 @@ pub struct WindowInfo {
     pub size: Option<Size<i32, Physical>>,
     /// The window this one is a dialog of, if it set one.
     pub parent: Option<WindowId>,
+    /// Whether the window is a modal dialog (`xdg_dialog_v1.set_modal`): the app
+    /// expects it closed before its parent is used again. Only apps that use
+    /// `xdg-dialog` say so, such as GTK 4.
+    pub modal: bool,
     /// Whether a popup, such as a menu, is open in the window.
     pub has_popups: bool,
 }
@@ -133,6 +146,10 @@ pub struct Tessera {
     /// Apps started with [`Tessera::spawn`].
     pub(crate) apps: crate::apps::Apps,
     pub(crate) clipboard: crate::clipboard::Clipboard,
+    /// The cursor the client under the pointer asked for.
+    pub(crate) cursor: CursorImageStatus,
+    /// Toplevels exported with `xdg-foreign`.
+    pub(crate) foreign: crate::foreign::Foreign,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -144,6 +161,8 @@ pub struct Tessera {
     pub primary_selection_state: PrimarySelectionState,
     pub activation_state: XdgActivationState,
     pub presentation_state: PresentationState,
+    /// Only with [`Config::server_side_decorations`].
+    pub kde_decoration_state: Option<KdeDecorationState>,
     pub popups: PopupManager,
 
     pub seat: Seat<Self>,
@@ -182,6 +201,23 @@ impl Tessera {
 
         // Clients can learn when their frames were shown, on the compositor's clock
         let presentation_state = PresentationState::new::<Self>(&dh, libc::CLOCK_MONOTONIC as u32);
+
+        // Clients can make their windows dialogs of other clients' windows, as portal
+        // dialogs do
+        crate::foreign::init(&dh);
+        // Surfaces can crop and scale their buffers, and use single-color buffers
+        ViewporterState::new::<Self>(&dh);
+        SinglePixelBufferState::new::<Self>(&dh);
+        // Clients can name their cursors ("text", "pointer", ...) instead of drawing them
+        CursorShapeManagerState::new::<Self>(&dh);
+        // Clients can say which of their windows are modal dialogs
+        XdgDialogState::new::<Self>(&dh);
+
+        // Apps leave out their title bars if asked to; nothing draws them instead
+        let kde_decoration_state = config.server_side_decorations.then(|| {
+            XdgDecorationState::new::<Self>(&dh);
+            KdeDecorationState::new::<Self>(&dh, KdeDecorationMode::Server)
+        });
 
         // One seat, with the devices plugged in at the start
         let mut seat_state = SeatState::new();
@@ -253,6 +289,8 @@ impl Tessera {
             commits: HashMap::new(),
             apps: crate::apps::Apps::new(exit_sender),
             clipboard: Default::default(),
+            cursor: CursorImageStatus::default_named(),
+            foreign: Default::default(),
 
             compositor_state,
             xdg_shell_state,
@@ -263,6 +301,7 @@ impl Tessera {
             primary_selection_state,
             activation_state,
             presentation_state,
+            kde_decoration_state,
             popups,
             seat,
         }
@@ -337,6 +376,15 @@ impl Tessera {
         let clock =
             (self.manual_clock.as_mut()).expect("the clock isn't manual (FrameClock::Timer)");
         *clock += by;
+    }
+
+    /// The cursor that the client under the pointer asked for: a named one
+    /// (`wp_cursor_shape_v1`, such as `text` over a text field or `pointer` over a
+    /// link), an image it drew (`wl_pointer.set_cursor`, as GTK 3 does), or none. The
+    /// default arrow (`CursorIcon::Default`) when the pointer is in no window, or in
+    /// one whose client hasn't set a cursor since the pointer entered.
+    pub fn cursor(&self) -> &CursorImageStatus {
+        &self.cursor
     }
 
     /// Returns the events that happened since the last call, oldest first.
@@ -431,13 +479,14 @@ impl Tessera {
     pub fn window_info(&self, id: WindowId) -> Option<WindowInfo> {
         let window = self.window(id)?;
         let surface = window.toplevel()?.wl_surface();
-        let (title, app_id) = with_states(surface, |states| {
+        let (title, app_id, modal) = with_states(surface, |states| {
             let data = states
                 .data_map
                 .get::<XdgToplevelSurfaceData>()?
                 .lock()
                 .unwrap();
-            Some((data.title.clone(), data.app_id.clone()))
+            let modal = data.dialog_hint == ToplevelDialogHint::Modal;
+            Some((data.title.clone(), data.app_id.clone(), modal))
         })
         .unwrap_or_default();
         let client = self.window_client(id);
@@ -457,6 +506,7 @@ impl Tessera {
             pid,
             size: self.screenshot_size(id),
             parent,
+            modal,
             has_popups,
         })
     }

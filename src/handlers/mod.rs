@@ -10,7 +10,8 @@ use crate::Tessera;
 //
 
 use smithay::input::dnd::{DnDGrab, DndGrabHandler, GrabType, Source};
-use smithay::input::pointer::Focus;
+use smithay::input::pointer::{CursorImageStatus, Focus};
+use smithay::input::tablet::TabletSeatHandler;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -34,11 +35,8 @@ impl SeatHandler for Tessera {
         &mut self.seat_state
     }
 
-    fn cursor_image(
-        &mut self,
-        _seat: &Seat<Self>,
-        _image: smithay::input::pointer::CursorImageStatus,
-    ) {
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor = image;
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
@@ -50,6 +48,12 @@ impl SeatHandler for Tessera {
 }
 
 impl PointerConstraintsHandler for Tessera {}
+
+// Needed for `wp_cursor_shape_v1`, which also names tablet tools' cursors; there are
+// no tablets
+impl TabletSeatHandler for Tessera {
+    type ToolFocus = WlSurface;
+}
 
 //
 // Wl Data Device

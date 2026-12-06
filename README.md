@@ -49,7 +49,7 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | Tool | Effect |
 | --- | --- |
 | `start_app` | Starts a program (`program`, optional `args`) in the compositor and returns its PID and first window, once it has drawn. |
-| `list_windows` | Lists open windows with their ID, title, app ID, client, PID, screenshot size, parent window (for dialogs) and whether a popup is open. |
+| `list_windows` | Lists open windows with their ID, title, app ID, client, PID, screenshot size, parent window (for dialogs), whether it is a modal dialog and whether a popup is open. |
 | `list_clients` | Lists the clients (Wayland connections) with their ID, PID, process name and windows. |
 | `screenshot` | Returns a PNG of a window (`window_id`), including its popups, after a line with its size. |
 | `close_window` | Asks a window to close; the app may ask first or ignore it. |
@@ -63,7 +63,7 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `hold_key` | Holds a key or combination (`text`) down for `duration` seconds (up to 300), then releases it. |
 | `left_mouse_down`, `left_mouse_up` | Presses or releases the left button where the pointer is; move it with `mouse_move` in between. |
 | `zoom` | Returns an enlarged image of `region` (`[x0, y0, x1, y1]` in screenshot pixels), to read small text. |
-| `cursor_position` | Returns the pointer's position in the window, in screenshot pixels. |
+| `cursor_position` | Returns the pointer's position in the window, in screenshot pixels, and the cursor the app named (`text`, `pointer`, ...). |
 | `wait` | Waits `duration` seconds (up to 300). |
 | `get_clipboard` | Returns the clipboard's text (up to 1 MiB). All windows share one clipboard. With `selection: "primary"`, returns the primary selection (the text last selected in an app) instead. |
 | `set_clipboard` | Puts `text` on the clipboard, for apps to paste with `ctrl+v`, or with `selection: "primary"` on the primary selection, which `middle_click` pastes. |
