@@ -13,8 +13,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   what it sees, so it needs the right information to act on. That needs ways to
   simulate conditions (input devices, protocols, timing) and to capture everything
   an app outputs, more than the streamlined MCP tools give. Such features are built
-  into Tessera first and tested with in-process Rust tests (`tests/`); an agent
-  interface for them waits until it's clear what agents need (see TODO.md).
+  into Tessera first and tested with in-process Rust tests (`tests/`); agents are
+  to reach them through a control CLI rather than more MCP tools (planned, see
+  TODO.md).
   Fully automated tests are not the focus, but features that also serve them are
   welcome.
 - End-to-end tests are Python scripts in `testing/` (an MCP client and test apps),
