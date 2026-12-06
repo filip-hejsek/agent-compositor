@@ -100,7 +100,8 @@ fn manual_clock_drives_frames_and_input_times() {
         .unwrap();
     harness
         .state
-        .pointer_button(MouseButton::Left, ButtonState::Pressed);
+        .pointer_button(MouseButton::Left, ButtonState::Pressed)
+        .unwrap();
     harness.roundtrip(&mut client);
     let times: Vec<u32> = (client.take_received().into_iter())
         .filter_map(|received| match received {

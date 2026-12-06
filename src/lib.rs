@@ -14,7 +14,9 @@
 //!
 //! Input goes to one window at a time: [`Tessera::focus_window`] gives it keyboard
 //! focus and [`Tessera::pointer_move`] puts the pointer in it. Buttons, scrolling and
-//! keys then go wherever the focus is.
+//! keys then go wherever the focus is. Touch points ([`Tessera::touch`]) each go
+//! down in a window of their own. The seat's devices ([`InputDevice`]) can be
+//! plugged in and unplugged.
 //!
 //! All windows share one clipboard and one primary selection ([`Selection`]):
 //! [`Tessera::set_clipboard`] puts text on one, and [`Tessera::request_clipboard`]
@@ -28,6 +30,7 @@ mod clients;
 mod clipboard;
 mod commits;
 mod config;
+mod devices;
 mod handlers;
 mod input;
 mod manage;
@@ -39,13 +42,18 @@ mod record;
 mod render;
 mod screenshot;
 mod state;
+mod touch;
 
 pub use clients::{ClientId, ClientInfo, ClientState};
 pub use clipboard::{ClipboardError, ClipboardText, Selection, read_clipboard};
 pub use commits::{BufferChange, Commit, Damage, SurfaceBuffer, SurfaceRole};
 pub use config::{Config, FrameClock};
-pub use input::{InputError, KeyOnKeyboard, MouseButton, check_text};
+pub use devices::InputDevice;
+pub use input::{
+    AxisScroll, InputError, KeyOnKeyboard, MouseButton, Scroll, ScrollSource, check_text,
+};
 pub use manage::WindowError;
 pub use record::Frame;
 pub use screenshot::{Screenshot, ScreenshotError};
 pub use state::{Commits, Event, Tessera, WindowId, WindowInfo};
+pub use touch::TouchEvent;

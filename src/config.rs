@@ -2,6 +2,8 @@
 
 use smithay::utils::{Logical, Physical, Size};
 
+use crate::InputDevice;
+
 /// Settings for [`Tessera::new`](crate::Tessera::new).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -13,15 +15,19 @@ pub struct Config {
     pub scale: i32,
     /// When windows are told to draw, and what the compositor's clock shows.
     pub frame_clock: FrameClock,
+    /// The input devices plugged in at the start.
+    pub devices: &'static [InputDevice],
 }
 
 impl Default for Config {
-    /// A 1280×720 output at scale 1, with frames on a timer ([`FrameClock::Timer`]).
+    /// A 1280×720 output at scale 1, with frames on a timer ([`FrameClock::Timer`]),
+    /// and a pointer and a keyboard.
     fn default() -> Self {
         Self {
             output_size: (1280, 720).into(),
             scale: 1,
             frame_clock: FrameClock::Timer,
+            devices: &[InputDevice::Pointer, InputDevice::Keyboard],
         }
     }
 }

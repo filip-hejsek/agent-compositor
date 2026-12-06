@@ -20,11 +20,15 @@ use smithay::{
 };
 
 use super::Agent;
-use crate::{MouseButton, WindowId};
+use crate::{InputDevice, MouseButton, WindowId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
     NoSuchWindow(WindowId),
+    /// The seat has no device of this kind.
+    NoDevice(InputDevice),
+    /// No touch point with this ID is down.
+    NoTouchPoint(u32),
     /// A position was given, but there is no screenshot it could refer to.
     NoScreenshot,
     /// The window changed size or scale since its last screenshot.
@@ -55,6 +59,8 @@ impl fmt::Display for InputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoSuchWindow(id) => write!(f, "no window with ID {id}"),
+            Self::NoDevice(device) => write!(f, "no {device} is plugged in"),
+            Self::NoTouchPoint(id) => write!(f, "touch point {id} is not down"),
             Self::NoScreenshot => {
                 write!(
                     f,
@@ -100,6 +106,8 @@ impl From<crate::InputError> for InputError {
     fn from(err: crate::InputError) -> Self {
         match err {
             crate::InputError::NoSuchWindow(id) => Self::NoSuchWindow(id),
+            crate::InputError::NoDevice(device) => Self::NoDevice(device),
+            crate::InputError::NoTouchPoint(id) => Self::NoTouchPoint(id),
             crate::InputError::ControlCharacter(c) => Self::ControlCharacter(c),
         }
     }
@@ -127,23 +135,22 @@ pub(super) struct ScreenshotFrame {
     pub(super) scale: Scale<f64>,
 }
 
-/// The state of the seat's pointer and keyboard that limits where input can go.
+/// The state of the seat's pointer and keyboard that limits where input can go,
+/// besides the pressed buttons, which the core knows ([`crate::Tessera::pressed_buttons`]).
 #[derive(Debug, Default)]
 pub(super) struct SeatInput {
-    /// The window the pointer is in.
+    /// The window the pointer is in, where the pressed buttons are pressed.
     pointer_window: Option<WindowId>,
-    /// Mouse buttons that are pressed, in the pointer's window.
-    pressed: Vec<MouseButton>,
     /// The window keys are held in by [`Agent::hold_keys`], and how many holds there
     /// are.
     key_holds: Option<(WindowId, u32)>,
 }
 
 impl SeatInput {
-    /// Whether the pointer can move to a window.
-    fn check_pointer(&self, id: WindowId) -> Result<(), InputError> {
+    /// Whether the pointer can move to a window, with these buttons pressed.
+    fn check_pointer(&self, id: WindowId, pressed: &[MouseButton]) -> Result<(), InputError> {
         match self.pointer_window {
-            Some(window) if window != id && !self.pressed.is_empty() => {
+            Some(window) if window != id && !pressed.is_empty() => {
                 Err(InputError::ButtonHeld(window))
             }
             _ => Ok(()),
@@ -156,20 +163,6 @@ impl SeatInput {
             Some((window, _)) if window != id => Err(InputError::KeysHeld(window)),
             _ => Ok(()),
         }
-    }
-
-    /// Records a button press or release, or says why it can't happen.
-    fn button(&mut self, button: MouseButton, state: ButtonState) -> Result<(), InputError> {
-        let index = self.pressed.iter().position(|&b| b == button);
-        match (state, index) {
-            (ButtonState::Pressed, None) => self.pressed.push(button),
-            (ButtonState::Pressed, Some(_)) => return Err(InputError::ButtonPressed(button)),
-            (ButtonState::Released, Some(index)) => {
-                self.pressed.remove(index);
-            }
-            (ButtonState::Released, None) => return Err(InputError::ButtonNotPressed(button)),
-        }
-        Ok(())
     }
 
     fn add_key_hold(&mut self, id: WindowId) {
@@ -224,8 +217,8 @@ impl Agent {
             return;
         };
         if self.tessera.window(id).is_none() {
-            for button in std::mem::take(&mut self.seat.pressed) {
-                self.tessera.pointer_button(button, ButtonState::Released);
+            for button in self.tessera.pressed_buttons().to_vec() {
+                let _ = self.tessera.pointer_button(button, ButtonState::Released);
             }
             self.seat.pointer_window = None;
         }
@@ -272,7 +265,8 @@ impl Agent {
     ) -> Result<(), InputError> {
         self.check_window(id)?;
         self.release_buttons_of_closed_window();
-        self.seat.check_pointer(id)?;
+        self.seat
+            .check_pointer(id, self.tessera.pressed_buttons())?;
         let frame = self.checked_frame(id, position)?;
         self.move_pointer(id, position.to_logical(frame.scale))
     }
@@ -333,7 +327,8 @@ impl Agent {
     pub fn pointer_reenter(&mut self, id: WindowId) -> Result<(), InputError> {
         self.check_window(id)?;
         self.release_buttons_of_closed_window();
-        self.seat.check_pointer(id)?;
+        self.seat
+            .check_pointer(id, self.tessera.pressed_buttons())?;
         let position = self
             .windows
             .get(&id)
@@ -379,9 +374,13 @@ impl Agent {
         state: ButtonState,
     ) -> Result<(), InputError> {
         self.release_buttons_of_closed_window();
-        self.seat.button(button, state)?;
-        self.tessera.pointer_button(button, state);
-        Ok(())
+        let pressed = self.tessera.pressed_buttons().contains(&button);
+        match (state, pressed) {
+            (ButtonState::Pressed, true) => return Err(InputError::ButtonPressed(button)),
+            (ButtonState::Released, false) => return Err(InputError::ButtonNotPressed(button)),
+            _ => {}
+        }
+        Ok(self.tessera.pointer_button(button, state)?)
     }
 
     /// The keys to press, in order, for a key or a combination like `ctrl+shift+t`.
@@ -419,7 +418,7 @@ impl Agent {
     pub fn hold_keys(&mut self, id: WindowId, keys: &[Keycode]) -> Result<(), InputError> {
         self.focus_window(id)?;
         for &key in keys {
-            self.tessera.key(key, KeyState::Pressed);
+            self.tessera.key(key, KeyState::Pressed)?;
         }
         self.seat.add_key_hold(id);
         Ok(())
@@ -429,7 +428,8 @@ impl Agent {
     /// their window has closed since.
     pub fn release_held_keys(&mut self, keys: &[Keycode]) {
         for &key in keys.iter().rev() {
-            self.tessera.key(key, KeyState::Released);
+            // Without a keyboard, its keys were released when it was unplugged
+            let _ = self.tessera.key(key, KeyState::Released);
         }
         self.seat.remove_key_hold();
     }
@@ -498,30 +498,16 @@ mod tests {
     #[test]
     fn held_button_keeps_pointer_in_window() {
         let (a, b) = (WindowId(1), WindowId(2));
-        let mut seat = SeatInput {
+        let seat = SeatInput {
             pointer_window: Some(a),
             ..Default::default()
         };
-        assert_eq!(seat.check_pointer(b), Ok(()));
-        seat.button(MouseButton::Left, ButtonState::Pressed)
-            .unwrap();
-        assert_eq!(seat.check_pointer(a), Ok(()));
-        assert_eq!(seat.check_pointer(b), Err(InputError::ButtonHeld(a)));
+        assert_eq!(seat.check_pointer(b, &[]), Ok(()));
+        let pressed = [MouseButton::Left];
+        assert_eq!(seat.check_pointer(a, &pressed), Ok(()));
         assert_eq!(
-            seat.button(MouseButton::Left, ButtonState::Pressed),
-            Err(InputError::ButtonPressed(MouseButton::Left))
-        );
-        seat.button(MouseButton::Right, ButtonState::Pressed)
-            .unwrap();
-        seat.button(MouseButton::Left, ButtonState::Released)
-            .unwrap();
-        assert_eq!(seat.check_pointer(b), Err(InputError::ButtonHeld(a)));
-        seat.button(MouseButton::Right, ButtonState::Released)
-            .unwrap();
-        assert_eq!(seat.check_pointer(b), Ok(()));
-        assert_eq!(
-            seat.button(MouseButton::Left, ButtonState::Released),
-            Err(InputError::ButtonNotPressed(MouseButton::Left))
+            seat.check_pointer(b, &pressed),
+            Err(InputError::ButtonHeld(a))
         );
     }
 

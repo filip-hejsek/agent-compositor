@@ -123,6 +123,9 @@ pub struct Tessera {
     pub(crate) renderer: Option<PixmanRenderer>,
     /// The window the pointer is in, and where, relative to the window geometry.
     pub(crate) pointer_location: Option<(WindowId, Point<f64, Logical>)>,
+    /// The mouse buttons that are pressed, in the order they went down.
+    pub(crate) pressed_buttons: Vec<crate::MouseButton>,
+    pub(crate) touch_points: crate::touch::TouchPoints,
     /// The windows being recorded.
     pub(crate) recorders: HashMap<WindowId, crate::record::Recorder>,
     /// Commits of each window, for waiting until it has redrawn.
@@ -180,18 +183,12 @@ impl Tessera {
         // Clients can learn when their frames were shown, on the compositor's clock
         let presentation_state = PresentationState::new::<Self>(&dh, libc::CLOCK_MONOTONIC as u32);
 
-        // A seat is a group of keyboards, pointer and touch devices.
-        // A seat typically has a pointer and maintains a keyboard focus and a pointer focus.
+        // One seat, with the devices plugged in at the start
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
-
-        // Notify clients that we have a keyboard, for the sake of the example we assume that keyboard is always present.
-        // You may want to track keyboard hot-plug in real compositor.
-        seat.add_keyboard(Default::default(), 200, 25).unwrap();
-
-        // Notify clients that we have a pointer (mouse)
-        // Here we assume that there is always pointer plugged in
-        seat.add_pointer();
+        for &device in config.devices {
+            crate::devices::plug(&mut seat, device);
+        }
 
         let output = crate::output::create_virtual_output(
             &dh,
@@ -250,6 +247,8 @@ impl Tessera {
             report_commits: false,
             renderer: None,
             pointer_location: None,
+            pressed_buttons: Vec::new(),
+            touch_points: Default::default(),
             recorders: HashMap::new(),
             commits: HashMap::new(),
             apps: crate::apps::Apps::new(exit_sender),

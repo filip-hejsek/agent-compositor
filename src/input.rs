@@ -1,6 +1,7 @@
 //! Pointer and keyboard input to windows.
 //!
 //! There is one seat, so one pointer and one keyboard focus, shared by all windows.
+//! Input for a device the seat doesn't have ([`crate::InputDevice`]) is an error.
 //! [`Tessera::focus_window`] moves the keyboard focus to a window and
 //! [`Tessera::pointer_move`] the pointer to a position in one, in logical coordinates
 //! relative to the window geometry's top-left corner. Buttons, scrolling and keys then
@@ -14,7 +15,7 @@
 use std::{error::Error, fmt};
 
 use smithay::{
-    backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState},
+    backend::input::{Axis, AxisRelativeDirection, AxisSource, ButtonState, InputTime, KeyState},
     desktop::WindowSurfaceType,
     input::{
         keyboard::{FilterResult, Keycode, Keysym, xkb},
@@ -23,7 +24,7 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::{Tessera, WindowId};
+use crate::{InputDevice, Tessera, WindowId};
 
 /// Scroll distance of one wheel click, in logical pixels (the usual libinput value).
 const SCROLL_STEP: f64 = 15.0;
@@ -59,9 +60,56 @@ impl MouseButton {
     }
 }
 
+/// Where a scroll comes from, which tells clients how it will go on
+/// (`wl_pointer.axis_source`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollSource {
+    /// A mouse wheel: steps, each 120 in [`AxisScroll::v120`] (less on high-resolution
+    /// wheels).
+    #[default]
+    Wheel,
+    /// Fingers on a touchpad: any distance, ended with [`AxisScroll::stop`] when they
+    /// lift, after which clients may go on scrolling kinetically.
+    Finger,
+    /// Continuous scrolling without steps, such as scrolling by moving a trackpoint
+    /// while a button is held; also ended with a stop.
+    Continuous,
+    /// Tilting a mouse wheel sideways.
+    WheelTilt,
+}
+
+/// Scrolling along one axis, in one [`Scroll`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AxisScroll {
+    /// Distance in logical pixels, positive down or right (`wl_pointer.axis`). Zero
+    /// sends none.
+    pub distance: f64,
+    /// Wheel steps, in 120ths of a step (`wl_pointer.axis_value120`; clients older
+    /// than version 8 get whole steps as `axis_discrete`). Zero sends none.
+    pub v120: i32,
+    /// Whether scrolling on this axis stopped (`wl_pointer.axis_stop`).
+    pub stop: bool,
+}
+
+/// One frame of scrolling, for [`Tessera::pointer_axis`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Scroll {
+    pub source: ScrollSource,
+    pub horizontal: AxisScroll,
+    pub vertical: AxisScroll,
+    /// Whether the content moves the other way than the fingers or the wheel, as with
+    /// natural scrolling (`wl_pointer.axis_relative_direction`). Distances are
+    /// unaffected.
+    pub inverted: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
     NoSuchWindow(WindowId),
+    /// The seat has no device of this kind.
+    NoDevice(InputDevice),
+    /// No touch point with this ID is down.
+    NoTouchPoint(u32),
     /// Text contains a control character that can't be typed.
     ControlCharacter(char),
 }
@@ -70,6 +118,8 @@ impl fmt::Display for InputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoSuchWindow(id) => write!(f, "no window with ID {id}"),
+            Self::NoDevice(device) => write!(f, "no {device} is plugged in"),
+            Self::NoTouchPoint(id) => write!(f, "touch point {id} is not down"),
             Self::ControlCharacter(c) => write!(f, "cannot type control character {c:?}"),
         }
     }
@@ -108,6 +158,7 @@ pub fn check_text(text: &str) -> Result<(), InputError> {
 impl Tessera {
     /// Gives a window keyboard focus. Keys go to whatever has focus inside it.
     pub fn focus_window(&mut self, id: WindowId) -> Result<(), InputError> {
+        self.require_device(InputDevice::Keyboard)?;
         let window = self.window(id).ok_or(InputError::NoSuchWindow(id))?;
         let surface = window.toplevel().unwrap().wl_surface().clone();
         let keyboard = self.seat.get_keyboard().unwrap();
@@ -129,6 +180,7 @@ impl Tessera {
         id: WindowId,
         position: Point<f64, Logical>,
     ) -> Result<(), InputError> {
+        self.require_device(InputDevice::Pointer)?;
         let window = self.window(id).ok_or(InputError::NoSuchWindow(id))?.clone();
         let location = position + window.geometry().loc.to_f64();
         let focus = window
@@ -154,8 +206,19 @@ impl Tessera {
     }
 
     /// Presses or releases a mouse button, wherever the pointer is.
-    pub fn pointer_button(&mut self, button: MouseButton, state: ButtonState) {
+    pub fn pointer_button(
+        &mut self,
+        button: MouseButton,
+        state: ButtonState,
+    ) -> Result<(), InputError> {
+        self.require_device(InputDevice::Pointer)?;
         let pointer = self.seat.get_pointer().unwrap();
+        let pressed = &mut self.pressed_buttons;
+        match state {
+            ButtonState::Pressed if !pressed.contains(&button) => pressed.push(button),
+            ButtonState::Pressed => {}
+            ButtonState::Released => pressed.retain(|&b| b != button),
+        }
         let event = ButtonEvent {
             serial: SERIAL_COUNTER.next_serial(),
             time: self.input_time(),
@@ -164,26 +227,83 @@ impl Tessera {
         };
         pointer.button(self, &event);
         pointer.frame(self);
+        Ok(())
     }
 
-    /// Scrolls by `steps` wheel clicks, wherever the pointer is. Positive steps scroll
-    /// down or right.
-    pub fn pointer_scroll(&mut self, axis: Axis, steps: i32) {
-        let pointer = self.seat.get_pointer().unwrap();
-        // One frame per click, as a real wheel sends them
+    /// The mouse buttons that are pressed, in the order they went down.
+    pub fn pressed_buttons(&self) -> &[MouseButton] {
+        &self.pressed_buttons
+    }
+
+    /// Scrolls by `steps` clicks of a mouse wheel, wherever the pointer is: one frame
+    /// per click, as a real wheel sends them. Positive steps scroll down or right.
+    pub fn pointer_scroll(&mut self, axis: Axis, steps: i32) -> Result<(), InputError> {
+        self.require_device(InputDevice::Pointer)?;
+        let click = AxisScroll {
+            distance: SCROLL_STEP * steps.signum() as f64,
+            v120: 120 * steps.signum(),
+            stop: false,
+        };
+        let scroll = match axis {
+            Axis::Horizontal => Scroll {
+                horizontal: click,
+                ..Default::default()
+            },
+            Axis::Vertical => Scroll {
+                vertical: click,
+                ..Default::default()
+            },
+        };
         for _ in 0..steps.unsigned_abs() {
-            let sign = steps.signum();
-            let frame = AxisFrame::new(self.input_time())
-                .source(AxisSource::Wheel)
-                .value(axis, SCROLL_STEP * sign as f64)
-                .v120(axis, 120 * sign);
-            pointer.axis(self, frame);
-            pointer.frame(self);
+            self.pointer_axis(scroll)?;
         }
+        Ok(())
+    }
+
+    /// Sends one frame of scrolling, wherever the pointer is.
+    ///
+    /// A scroll gesture on a touchpad is a series of these, as the fingers move, with
+    /// [`ScrollSource::Finger`] and the distance moved since the last one, then one
+    /// with [`AxisScroll::stop`] when they lift. Their times come from the clock, so
+    /// with [`FrameClock::Manual`](crate::FrameClock::Manual) advance it between
+    /// frames, as clients use the speed for kinetic scrolling.
+    pub fn pointer_axis(&mut self, scroll: Scroll) -> Result<(), InputError> {
+        self.require_device(InputDevice::Pointer)?;
+        let pointer = self.seat.get_pointer().unwrap();
+        let source = match scroll.source {
+            ScrollSource::Wheel => AxisSource::Wheel,
+            ScrollSource::Finger => AxisSource::Finger,
+            ScrollSource::Continuous => AxisSource::Continuous,
+            ScrollSource::WheelTilt => AxisSource::WheelTilt,
+        };
+        let direction = match scroll.inverted {
+            false => AxisRelativeDirection::Identical,
+            true => AxisRelativeDirection::Inverted,
+        };
+        let mut frame = AxisFrame::new(self.input_time()).source(source);
+        for (axis, values) in [
+            (Axis::Horizontal, scroll.horizontal),
+            (Axis::Vertical, scroll.vertical),
+        ] {
+            frame = frame.relative_direction(axis, direction);
+            if values.distance != 0.0 {
+                frame = frame.value(axis, values.distance);
+            }
+            if values.v120 != 0 {
+                frame = frame.v120(axis, values.v120);
+            }
+            if values.stop {
+                frame = frame.stop(axis);
+            }
+        }
+        pointer.axis(self, frame);
+        pointer.frame(self);
+        Ok(())
     }
 
     /// Presses or releases a key, sending it to the window with keyboard focus.
-    pub fn key(&mut self, keycode: Keycode, state: KeyState) {
+    pub fn key(&mut self, keycode: Keycode, state: KeyState) -> Result<(), InputError> {
+        self.require_device(InputDevice::Keyboard)?;
         let keyboard = self.seat.get_keyboard().unwrap();
         let time = self.input_time();
         keyboard.input(
@@ -194,6 +314,7 @@ impl Tessera {
             time,
             |_, _, _| FilterResult::<()>::Forward,
         );
+        Ok(())
     }
 
     /// Types text into the window with keyboard focus.
@@ -204,6 +325,7 @@ impl Tessera {
     /// Return and tabs as Tab; other control characters are an error, and then nothing
     /// is typed.
     pub fn type_text(&mut self, text: &str) -> Result<(), InputError> {
+        self.require_device(InputDevice::Keyboard)?;
         check_text(text)?;
         let shift = self.find_key(Keysym::Shift_L).map(|key| key.keycode);
         let mut steps = Vec::new();
@@ -230,12 +352,12 @@ impl Tessera {
                 TypeStep::Key(key) => {
                     let shift = shift.filter(|_| key.shift);
                     if let Some(shift) = shift {
-                        self.key(shift, KeyState::Pressed);
+                        self.key(shift, KeyState::Pressed)?;
                     }
-                    self.key(key.keycode, KeyState::Pressed);
-                    self.key(key.keycode, KeyState::Released);
+                    self.key(key.keycode, KeyState::Pressed)?;
+                    self.key(key.keycode, KeyState::Released)?;
                     if let Some(shift) = shift {
-                        self.key(shift, KeyState::Released);
+                        self.key(shift, KeyState::Released)?;
                     }
                 }
                 TypeStep::Inject(keysyms) => {
@@ -248,12 +370,12 @@ impl Tessera {
     }
 
     /// Finds the key that produces a keysym in the seat's keymap (US), and whether
-    /// Shift must be held for it.
+    /// Shift must be held for it. `None` if there is no such key, or no keyboard.
     ///
     /// Keys with keycodes up to 255 are preferred, because some clients ignore the
     /// others (X11 has no higher keycodes); then keys that need no Shift.
     pub fn find_key(&mut self, keysym: Keysym) -> Option<KeyOnKeyboard> {
-        let keyboard = self.seat.get_keyboard().unwrap();
+        let keyboard = self.seat.get_keyboard()?;
         keyboard.with_xkb_state(self, |context| {
             let xkb = context.xkb().lock().unwrap();
             // SAFETY: the reference doesn't outlive `xkb`
@@ -263,7 +385,7 @@ impl Tessera {
     }
 
     /// The time for an input event: the compositor's clock.
-    fn input_time(&self) -> InputTime {
+    pub(crate) fn input_time(&self) -> InputTime {
         InputTime::from_micros(self.now().as_micros() as u64)
     }
 }

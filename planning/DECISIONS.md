@@ -40,9 +40,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `request_clipboard()`, `take_events()`, `window_info()`, `commits()`,
   `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
   `refresh()`, `now()`, `advance_clock()`, `send_frames()`, `report_commits()`,
-  `record_window()`, and the input methods
-  (`focus_window()`, `pointer_move()`,
-  `pointer_button()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
+  `record_window()`, `add_device()`, `remove_device()`, and the input methods
+  (`focus_window()`, `pointer_move()`, `pointer_button()`, `pointer_axis()`,
+  `touch()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
   server, `examples/stdin.rs`, the tests) are built only on that API.
 - Tessera is split from the agent policy built on it. The core is exact
   and unopinionated: positions in logical coordinates relative to the window
@@ -185,7 +185,38 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   several seats is uneven. One seat per client, each visible only to its client,
   avoids that and was considered, but deferred because Smithay's seat global
   can't be hidden from other clients (see TODO.md).
-- Agent layer: pointer positions are in the pixel space of the window's last screenshot (whose
+- Input devices are the seat's capabilities (`InputDevice`: pointer, keyboard,
+  touch), at most one of each, since clients can't tell several devices of a kind
+  apart (`wl_seat` only has capability bits). `Config::devices` lists them at the
+  start (default pointer and keyboard, as on a desktop without a touchscreen), and
+  `add_device`/`remove_device` plug them in and out while clients run; adding one
+  that is there replaces it. Unplugging first lets go of what is held, as libinput
+  does: pressed buttons and keys are released and touch points lifted. Input for a
+  missing device is an error (`InputError::NoDevice`) rather than nothing, so a
+  test that forgot a device fails loudly.
+- The core knows the pressed mouse buttons (`Tessera::pressed_buttons`), since
+  unplugging needs them and Smithay's `PointerHandle` has no public list outside a
+  grab; the agent layer's checks use it.
+- Touch points have caller-chosen IDs and, like the pointer, positions in the space
+  of the window they went down in; motion stays in that window, as a finger stays
+  on the surface it landed on. `Tessera::touch` takes the changes of several points
+  and sends them as one frame, as a touchscreen reports fingers moving together; it
+  checks all of them first and sends nothing if one is invalid (a missing window, a
+  point that isn't down). Each point goes to its own surface: Smithay's default
+  touch grab sends every point to the first point's surface until all lift, which
+  would put points in other windows in the wrong coordinate space, so the seat's
+  touchscreen uses a pass-through default grab (`devices::TouchPoints`). Touch drag
+  and drop isn't supported (it needs a grab's start data), so it is cancelled.
+- `touch_cancel` moves each point to where it is before cancelling, because
+  Smithay's `TouchHandle::cancel` only cancels points with events since the last
+  frame. Clients see a motion that doesn't move, then the cancel.
+- Scrolling: `pointer_axis` sends one frame of axis events with a source (wheel,
+  finger, continuous, wheel tilt), a distance and v120 steps per axis, a stop per
+  axis, and the relative direction (natural scrolling). Touchpad scrolling is a
+  series of finger frames timed by the clock, then a stop, after which clients
+  scroll kinetically (checked with the GTK test app). `pointer_scroll` is the wheel
+  shortcut the MCP `scroll` tool uses: 15 logical pixels and 120 per click, one
+  frame per click.- Agent layer: pointer positions are in the pixel space of the window's last screenshot (whose
   origin is the window geometry's top-left corner). Positions need a screenshot
   first, and are rejected if the window changed size or scale since, rather than
   rescaled, because the layout may have reflowed. Positions outside the last
@@ -206,9 +237,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - Agent layer: while a mouse button is pressed, the pointer can't move to another window
   (`InputError::ButtonHeld`): Smithay's implicit grab keeps sending motion to the
   surface where the button went down, and the pointer's location would be in the
-  other window's coordinate space. The agent layer tracks the pressed buttons and the
-  pointer's window itself (`SeatInput`), because Smithay's `PointerHandle` has no
-  public list of pressed buttons outside a grab. Pressing a pressed button or
+  other window's coordinate space. The agent layer tracks the pointer's window
+  (`SeatInput`) and reads the pressed buttons from the core. Pressing a pressed button or
   releasing a released one is an error, so mistakes such as `left_mouse_up` without
   `left_mouse_down` are visible. When the pointer's window has closed, its buttons
   are released (see the lazy cleanup above).

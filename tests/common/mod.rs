@@ -50,6 +50,7 @@ use wayland_client::{
         wl_subcompositor::WlSubcompositor,
         wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
+        wl_touch::WlTouch,
     },
 };
 use wayland_protocols::{
@@ -294,6 +295,11 @@ impl TestClient {
         self.state.wm_base.clone().unwrap()
     }
 
+    /// Binds a `wl_seat`, at version 9 if the compositor supports it.
+    pub fn seat(&self) -> WlSeat {
+        self.bind(1..=9)
+    }
+
     /// Creates a `width`×`height` XRGB8888 buffer filled with `color` (0xRRGGBB).
     pub fn solid_buffer(&mut self, width: i32, height: i32, color: u32) -> WlBuffer {
         if self.state.shm.is_none() {
@@ -450,6 +456,7 @@ record_events! {
     Seat(WlSeat);
     Pointer(WlPointer);
     Keyboard(WlKeyboard);
+    Touch(WlTouch);
     DataDevice(WlDataDevice) [wl_data_device::EVT_DATA_OFFER_OPCODE => WlDataOffer];
     DataOffer(WlDataOffer);
     DataSource(WlDataSource);

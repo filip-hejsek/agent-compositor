@@ -421,7 +421,7 @@ impl Server {
                     let keys = parse_key_combo(state, &params.text)?;
                     state.focus_window(id)?;
                     for _ in 0..repeat {
-                        press_keys(state, &keys);
+                        press_keys(state, &keys)?;
                         release_keys(state, &keys);
                     }
                     Ok(())
@@ -464,7 +464,7 @@ impl Server {
         self.input(id, move |state| {
             let modifiers = parse_modifiers(state, &params.text)?;
             state.point_at(id, params.coordinate.map(to_point))?;
-            press_keys(state, &modifiers);
+            press_keys(state, &modifiers)?;
             let mut result = Ok(());
             for _ in 0..count {
                 result = state
@@ -489,7 +489,7 @@ impl Server {
                 let modifiers = parse_modifiers(state, &params.text)?;
                 state.focus_window(id)?;
                 state.pointer_move(id, start)?;
-                press_keys(state, &modifiers);
+                press_keys(state, &modifiers)?;
                 if let Err(err) = state.pointer_button(MouseButton::Left, ButtonState::Pressed) {
                     release_keys(state, &modifiers);
                     return Err(err);
@@ -546,10 +546,10 @@ impl Server {
         self.input(id, move |state| {
             let modifiers = parse_modifiers(state, &params.text)?;
             state.point_at(id, params.coordinate.map(to_point))?;
-            press_keys(state, &modifiers);
-            state.tessera_mut().pointer_scroll(axis, steps);
+            press_keys(state, &modifiers)?;
+            let result = state.tessera_mut().pointer_scroll(axis, steps);
             release_keys(state, &modifiers);
-            Ok(())
+            Ok(result?)
         })
         .await
     }
@@ -732,15 +732,18 @@ fn parse_key_combo(state: &mut Agent, text: &str) -> Result<Vec<Keycode>, InputE
     Ok(keys)
 }
 
-fn press_keys(state: &mut Agent, keys: &[Keycode]) {
+fn press_keys(state: &mut Agent, keys: &[Keycode]) -> Result<(), InputError> {
     for &key in keys {
-        state.tessera_mut().key(key, KeyState::Pressed);
+        state.tessera_mut().key(key, KeyState::Pressed)?;
     }
+    Ok(())
 }
 
+/// Releases keys pressed with [`press_keys`]. Without a keyboard, its keys were
+/// released when it was unplugged.
 fn release_keys(state: &mut Agent, keys: &[Keycode]) {
     for &key in keys.iter().rev() {
-        state.tessera_mut().key(key, KeyState::Released);
+        let _ = state.tessera_mut().key(key, KeyState::Released);
     }
 }
 

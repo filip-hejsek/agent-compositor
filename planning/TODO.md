@@ -15,12 +15,13 @@ grows with features for testing GUI apps, each with in-process tests (`tests/`, 
 `Harness::agent` for the agent layer), moving agent behaviour it collides with into
 the agent layer. Next candidates:
 
-- Input devices as explicit objects (seats, pointer, keyboard, touch), which touch,
-  gestures and hotplug build on. Open question: whether the one-seat decision changes
-  for the core, since explicit seats make several possible, but toolkit multi-seat
-  support is uneven.
+- Touchpad gestures (`zwp_pointer_gestures_v1`: swipe, pinch, hold), which Smithay
+  supports; GTK uses pinch for zooming.
+- Open question: whether the one-seat decision changes for the core, now that
+  devices are explicit; toolkit multi-seat support is uneven.
 - An agent interface (MCP tools) to commit reports, recordings and the manual clock,
-  once it's clear what agents need from them.
+  once it's clear what agents need from them. Likewise for touch, the scroll sources
+  and plugging devices in and out, which only the core has.
 - Open question: one crate with modules, or a workspace (`tessera` +
   `agent-compositor`)? Modules until the boundary proves stable.
 
@@ -30,6 +31,10 @@ the agent layer. Next candidates:
   without them (clicking items, arrow keys, Escape, clicking elsewhere in the same
   window). Without grabs, a click in another window doesn't close a menu.
 - A tool for dismissing a window's popups explicitly (sending `popup_done`).
+- Touch drag and drop: cancelled today, since it needs a touch grab with start
+  data; could install Smithay's `TouchDownGrab` for the drag's point only.
+- Touch point shape and orientation (`wl_touch.shape`, `orientation`), which
+  Smithay can send.
 - One seat per client (Wayland connection), each visible only to its client, so
   interleaved actions in windows of different clients don't interfere (focus,
   held keys and buttons, popup grabs). Each client still sees one seat, so
