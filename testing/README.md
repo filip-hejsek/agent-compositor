@@ -10,16 +10,17 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
   `windows`, `wait_for_window`, `screenshot`, and `save_image` for images in any result). Apps started with `start_app` run in this
   directory.
 - `smoke_test.py`: checks `start_app`, `zoom`, `preview_windows`, the window tools, the
-  input tools, `run_actions`, the clipboard and primary selection, the event notes in results, and scale 2
+  input tools, `run_actions`, the clipboard and primary selection, file dialogs through the portal, the event notes in results, and scale 2
   and a large output with scaled-down screenshots against both test apps. Run it after any
   change to input or rendering.
 - `gtk-test-app.c`: a GTK 3 window (menu bar whose File → Dialog opens a dialog,
   entry, button, scrolled list of a fixed height, so that the wheel step doesn't
-  depend on the fonts) that
+  depend on the fonts; F3 opens a file chooser) that
   prints what it receives as `APP ...` lines into the compositor log.
 - `test-page.html`, opened by `chromium.sh`: a Chromium app window (entry, button,
   `<select>`, scrolled list, a button that changes the page after 150 ms and one
-  that starts an endless animation; F2 resizes the window) that reports events in its window title, which
+  that starts an endless animation; F2 resizes the window, F3 opens the file input's
+  picker) that reports events in its window title, which
   `list_windows` shows, and at the bottom of the page.
 
 ## Running

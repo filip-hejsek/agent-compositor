@@ -63,6 +63,7 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `hold_key` | Holds a key or combination (`text`) down for `duration` seconds (up to 300), then releases it. |
 | `left_mouse_down`, `left_mouse_up` | Presses or releases the left button where the pointer is; move it with `mouse_move` in between. |
 | `accessibility_tree` | Lists a window's visible controls and text from its accessibility tree (AT-SPI), one per line with role, name, bounds in screenshot pixels, text value and states. Chromium and Electron apps need `--force-renderer-accessibility`. |
+| `answer_file_dialog` | Answers the file dialog `dialog_id`, which an event note announced when an app opened it, with absolute `paths`, or cancels it without them. Apps ask for files through the desktop portal on the compositor's session bus, so no dialog window opens. |
 | `zoom` | Returns an enlarged image of `region` (`[x0, y0, x1, y1]` in screenshot pixels), to read small text. |
 | `cursor_position` | Returns the pointer's position in the window, in screenshot pixels, and the cursor the app named (`text`, `pointer`, ...). |
 | `wait` | Waits `duration` seconds (up to 300). |
@@ -85,7 +86,7 @@ a new one if it was resized since.
 | `--scale N` | `1` | The output's scale, an integer from 1 to 4. Apps draw at N times the logical size, so screenshots are N times as large and sharper. Fractional scales aren't supported. |
 | `--max-screenshot N` | `1568` | The most pixels on a screenshot's long edge. |
 | `--max-screenshot-tokens N` | `1450` | The most image tokens in a screenshot, counted as ⌈w/28⌉ × ⌈h/28⌉. |
-| `--no-session-bus` | | Don't start a private D-Bus session bus for the started apps. Without it, `accessibility_tree` doesn't work. The bus needs `dbus-daemon`, and the accessibility tree needs `at-spi-bus-launcher` (at-spi2-core). |
+| `--no-session-bus` | | Don't start a private D-Bus session bus for the started apps. Without it, `accessibility_tree` doesn't work, and apps show their own file dialogs. The bus needs `dbus-daemon`, and the accessibility tree needs `at-spi-bus-launcher` (at-spi2-core). |
 
 Screenshots (and zoomed images) beyond either limit are scaled down, and the
 screenshot's text line says so (`Window 3, 1400×788 pixels (scaled down from

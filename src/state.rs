@@ -81,6 +81,10 @@ pub enum Event {
     /// commits that changed it, or after the other events of the client requests
     /// that changed it without a commit.
     Frame(Frame),
+    /// An app opened a file dialog through the portal ([`Tessera::file_dialog`]).
+    FileDialogOpened(crate::FileDialogId),
+    /// The app closed a file dialog before it was answered.
+    FileDialogClosed(crate::FileDialogId),
 }
 
 /// How often a window has drawn, counting commits on all its surfaces: the toplevel,
@@ -159,6 +163,11 @@ pub struct Tessera {
     pub(crate) decorations: crate::decorations::Decorations,
     /// Toplevels exported with `xdg-foreign`.
     pub(crate) foreign: crate::foreign::Foreign,
+    /// The desktop portal on the session bus, if there is one. Before the bus, so
+    /// that it stops first.
+    portal: Option<crate::portal::Portal>,
+    /// File dialogs opened through the portal.
+    pub(crate) file_dialogs: crate::portal::FileDialogs,
     /// The started apps' D-Bus session bus, if [`Config::session_bus`] is set and it
     /// could be started.
     session_bus: Option<crate::bus::SessionBus>,
@@ -298,6 +307,20 @@ impl Tessera {
                 Some(bus)
             })
             .flatten();
+        let portal = session_bus.as_ref().and_then(|bus| {
+            let (sender, channel) = channel::channel();
+            event_loop
+                .handle()
+                .insert_source(channel, |event, _, state: &mut D| {
+                    if let channel::Event::Msg(message) = event {
+                        state.borrow_mut().portal_message(message);
+                    }
+                })
+                .expect("Failed to init the portal channel.");
+            crate::portal::Portal::start(bus.address(), sender)
+                .inspect_err(|err| tracing::warn!("no file chooser portal: {err}"))
+                .ok()
+        });
 
         Self {
             display_handle: dh,
@@ -325,6 +348,8 @@ impl Tessera {
             foreign: Default::default(),
             decorations: Default::default(),
             text_input_content: None,
+            portal,
+            file_dialogs: Default::default(),
             session_bus,
 
             compositor_state,
@@ -447,6 +472,10 @@ impl Tessera {
                 .env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1")
                 .env_remove("AT_SPI_BUS_ADDRESS")
                 .env_remove("NO_AT_BRIDGE");
+        }
+        if self.portal.is_some() {
+            // GTK 3 uses the portal's file chooser only when asked to
+            command.env("GTK_USE_PORTAL", "1");
         }
         command
     }

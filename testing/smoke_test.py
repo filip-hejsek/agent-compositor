@@ -2,13 +2,14 @@
 
 Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
 
-    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard|scale|accessibility]...
+    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard|scale|accessibility|portal]...
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
 """
 
 import base64
+import os
 import re
 import subprocess
 import sys
@@ -780,6 +781,67 @@ def test_accessibility():
         )
 
 
+def dialog_note(result):
+    """The ID and window of the file dialog a note in a result announces."""
+    for text in texts(result):
+        m = re.search(r"File dialog (\d+) opened by window (\d+)", text)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    return None, None
+
+
+def wait_for_dialog(c, result):
+    """The ID and window of the file dialog that `result` or a later note announces.
+
+    GTK asks the portal only after a few D-Bus round trips, which settling
+    doesn't wait for, so the note can come with a later call."""
+    for _ in range(20):
+        did, window = dialog_note(result)
+        if did is not None:
+            return did, window
+        result = c.call("wait", duration=0.25)
+    return None, None
+
+
+def test_portal():
+    here = os.path.dirname(os.path.abspath(__file__))
+    log = "portal.log"
+    with Client(log=log) as c:
+        wid = c.start_app("./gtk-test-app")["id"]
+        did, window = wait_for_dialog(c, c.call("key", window_id=wid, text="F3"))
+        check("GTK 3: F3 opens a file dialog through the portal", did is not None)
+        check("GTK 3: the note names the window", window == wid)
+
+        r = c.call("answer_file_dialog", dialog_id=did, paths=["relative.txt"])
+        check("relative path is an error", r.get("isError"))
+        r = c.call("answer_file_dialog", dialog_id=did, paths=[f"{here}/no-such-file"])
+        check("missing file is an error", r.get("isError"))
+        c.call("answer_file_dialog", dialog_id=did, paths=[f"{here}/test-page.html"])
+        with open(log) as f:
+            chosen = f"APP file chosen {here}/test-page.html"
+            check("GTK 3: the app gets the file", chosen in f.read())
+        did, _ = wait_for_dialog(c, c.call("key", window_id=wid, text="F3"))
+        c.call("answer_file_dialog", dialog_id=did)
+        with open(log) as f:
+            check("GTK 3: cancelling", "APP file dialog cancelled" in f.read())
+
+        r = c.call("start_app", program="./chromium.sh")
+        cid = r["structuredContent"]["window"]["id"]
+        did, window = wait_for_dialog(c, c.call("key", window_id=cid, text="F3"))
+        check("Chromium: F3 opens a file dialog through the portal", did is not None)
+        check("Chromium: the note names the window", window == cid)
+        c.call(
+            "answer_file_dialog",
+            dialog_id=did,
+            paths=[f"{here}/test-page.html", f"{here}/gtk-test-app.c"],
+        )
+        title = next(w["title"] for w in c.windows() if w["id"] == cid)
+        check(
+            f"Chromium: the page gets both files ({title[-40:]})",
+            title.endswith("file=test-page.html,gtk-test-app.c"),
+        )
+
+
 TESTS = {
     "start_app": test_start_app,
     "gtk": test_gtk,
@@ -791,6 +853,7 @@ TESTS = {
     "clipboard": test_clipboard,
     "scale": test_scale,
     "accessibility": test_accessibility,
+    "portal": test_portal,
 }
 
 for name in sys.argv[1:] or TESTS:

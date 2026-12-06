@@ -25,6 +25,7 @@ use smithay::utils::{Logical, Physical, Rectangle, Size};
 use crate::{Screenshot, ScreenshotError, Tessera, WindowError, WindowId};
 
 mod accessibility;
+mod files;
 mod input;
 mod limits;
 mod preview;

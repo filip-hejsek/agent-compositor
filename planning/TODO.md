@@ -65,16 +65,13 @@ DECISIONS.md). Follow-ups:
 ## MCP server
 
 - Open question: an HTTP transport, in addition to stdio.
-- An agent portal: a file chooser that skips the dialog and asks the agent for the
-  path. Agreed design (not built): Tessera owns `org.freedesktop.portal.Desktop` on
-  its private session bus (task 09's) with zbus and serves `FileChooser` itself, no
-  stock `xdg-desktop-portal` (needs systemd activation, the document portal's FUSE
-  mount and the permission store); calls are matched to clients by the caller's
-  PID; MCP tools answer or cancel pending dialogs. Nothing on the bus is
-  activated: Tessera starts `at-spi-bus-launcher` itself, under `proctree`;
-  dbus-broker with Tessera as its controller only once something needs activation.
-  Later: the Settings portal (color scheme) for testing. Open: a private
-  `XDG_RUNTIME_DIR` per instance, and `GSETTINGS_BACKEND=memory` for apps.
+- Portal: the Settings portal (color scheme, and so GTK stops warning that it
+  can't read the settings), maybe OpenURI. Open: a private `XDG_RUNTIME_DIR` per
+  instance, and `GSETTINGS_BACKEND=memory` for apps.
+- File dialogs are reported only once the app has asked the portal, which GTK
+  does after a few D-Bus round trips that settling doesn't wait for, so the note
+  can come with the next tool call. Maybe settle should also wait a little for
+  the portal after input.
 - Open question: should new windows start at the output size (configured
   maximized-like)? Today apps pick their own size, usually small, which works;
   `resize_window` enlarges one when needed.

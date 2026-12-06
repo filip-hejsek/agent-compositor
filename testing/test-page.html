@@ -5,6 +5,7 @@
 <button id="later">Later</button> <button id="spin">Spin</button> <span id="out"></span>
 <div id="list"></div>
 <p id="log"></p>
+<input type="file" id="file" multiple>
 <script>
 const log = [];
 function report(s){ log.push(s); document.title = log.slice(-4).join(' | '); document.getElementById('log').textContent = log.slice(-8).join(' | '); }
@@ -19,6 +20,9 @@ later.onclick = () => setTimeout(() => { out.textContent = 'LATER'; report('late
 spin.onclick = () => { out.textContent = 'SPIN'; out.classList.add('spin'); report('spin'); };
 document.addEventListener('keydown', e => { if (e.key == 'F2') window.resizeTo(600, 400); });
 sel.onchange = () => report('sel=' + sel.value);
+document.addEventListener('keydown', e => { if (e.key == 'F3') file.showPicker(); });
+file.onchange = () => report('file=' + [...file.files].map(f => f.name).join(','));
+file.oncancel = () => report('file-cancel');
 document.addEventListener('contextmenu', e => { e.preventDefault(); report('ctx'); });
 document.addEventListener('mouseup', e => { const s = getSelection().toString(); if (s) report('sel-text=' + s.slice(0,20)); });
 </script></body></html>

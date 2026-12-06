@@ -1,5 +1,6 @@
 // A GTK 3 window for testing input: a menu bar (whose Dialog item opens a dialog),
-// a text entry, a button and a scrolled list. It prints what it receives to stdout
+// a text entry, a button and a scrolled list. F3 opens a file chooser
+// (GtkFileChooserNative, which uses the portal with GTK_USE_PORTAL=1). It prints what it receives to stdout
 // as "APP ..." lines, which end up in the compositor's stderr.
 //
 // Build: cc -o gtk-test-app gtk-test-app.c $(pkg-config --cflags --libs gtk+-3.0)
@@ -47,8 +48,25 @@ static void on_entry_changed(GtkEditable *editable, gpointer data) {
     report("entry \"%s\"", gtk_entry_get_text(GTK_ENTRY(editable)));
 }
 
+static void on_file_response(GtkNativeDialog *chooser, gint response, gpointer data) {
+    if (response == GTK_RESPONSE_ACCEPT) {
+        char *path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser));
+        report("file chosen %s", path);
+        g_free(path);
+    } else {
+        report("file dialog cancelled");
+    }
+    g_object_unref(chooser);
+}
+
 static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer data) {
     report("key %s state=%x", gdk_keyval_name(event->keyval), event->state & 0xff);
+    if (event->keyval == GDK_KEY_F3) {
+        GtkFileChooserNative *chooser = gtk_file_chooser_native_new(
+            "Open a test file", GTK_WINDOW(widget), GTK_FILE_CHOOSER_ACTION_OPEN, NULL, NULL);
+        g_signal_connect(chooser, "response", G_CALLBACK(on_file_response), NULL);
+        gtk_native_dialog_show(GTK_NATIVE_DIALOG(chooser));
+    }
     return FALSE;
 }
 

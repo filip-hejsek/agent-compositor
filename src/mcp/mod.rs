@@ -9,6 +9,7 @@ use std::{
     error::Error,
     io::Cursor,
     os::unix::process::ExitStatusExt,
+    path::PathBuf,
     process::ExitStatus,
     sync::{Arc, Mutex},
     thread,
@@ -44,7 +45,8 @@ use smithay::{
 use tokio::sync::oneshot;
 
 use crate::{
-    ClipboardError, Commits, Config, Event, MouseButton, Screenshot, Selection, Tessera, WindowId,
+    ClipboardError, Commits, Config, Event, FileDialog, FileDialogId, FileDialogKind, MouseButton,
+    Screenshot, Selection, Tessera, WindowId,
     accessibility::{self, AccessibilityError},
     agent::{Agent, ImageLimits},
 };
@@ -224,6 +226,8 @@ fn log_event(state: &Tessera, event: &Event) {
         Event::WindowDestroyed(id) => tracing::info!(%id, "window destroyed"),
         // Logged by the compositor; commits and frames aren't turned on
         Event::AppExited { .. } | Event::Committed(_) | Event::Frame(_) => {}
+        // Logged by the compositor
+        Event::FileDialogOpened(_) | Event::FileDialogClosed(_) => {}
     }
 }
 
@@ -263,7 +267,54 @@ fn describe_event(state: &Tessera, event: &Event) -> Option<String> {
             }
             Some(line)
         }
+        Event::FileDialogOpened(id) => Some(match state.file_dialog(id) {
+            Some(dialog) => describe_file_dialog(&dialog),
+            None => format!("File dialog {id} opened (already answered)."),
+        }),
+        Event::FileDialogClosed(id) => Some(format!("File dialog {id} was closed by the app.")),
     }
+}
+
+/// A line about a file dialog an app opened, saying what it asks for.
+fn describe_file_dialog(dialog: &FileDialog) -> String {
+    let mut line = format!("File dialog {}", dialog.id);
+    match dialog.window {
+        Some(window) => line += &format!(" opened by window {window}"),
+        None => line += " opened",
+    }
+    if let Some(pid) = dialog.pid {
+        line += &format!(" (pid={pid})");
+    }
+    line += &format!(": {:?} asks ", dialog.title);
+    line += &match &dialog.kind {
+        FileDialogKind::Open {
+            multiple,
+            directory: true,
+        } => format!(
+            "for {} to open",
+            if *multiple { "folders" } else { "a folder" }
+        ),
+        FileDialogKind::Open { multiple, .. } => {
+            format!("for {} to open", if *multiple { "files" } else { "a file" })
+        }
+        FileDialogKind::Save { current_name } => match current_name {
+            Some(name) => format!("where to save a file, suggesting {name:?}"),
+            None => "where to save a file".into(),
+        },
+        FileDialogKind::SaveFiles { files } => {
+            format!("for a folder to save {files:?} in")
+        }
+    };
+    if let Some(folder) = &dialog.current_folder {
+        line += &format!(", starting in {}", folder.display());
+    }
+    if !dialog.filters.is_empty() {
+        let filters: Vec<String> = (dialog.filters.iter())
+            .map(|filter| format!("{} ({})", filter.name, filter.patterns.join(", ")))
+            .collect();
+        line += &format!(", filters: {}", filters.join("; "));
+    }
+    line + ". Answer it with answer_file_dialog."
 }
 
 #[derive(Clone)]
@@ -373,6 +424,16 @@ struct ResizeParams {
     /// Also return a screenshot of the window, taken after it has settled.
     #[serde(default)]
     screenshot: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AnswerFileDialogParams {
+    /// The dialog's ID, from the note that announced it.
+    dialog_id: u64,
+    /// Absolute paths: one file to open (several if the dialog allows it), the path
+    /// to save to, or the folder to save several files in. Leave out or pass null to
+    /// cancel the dialog.
+    paths: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -853,6 +914,41 @@ impl Server {
             )])),
             Err(err) => Ok(tool_error(err.to_string())),
         }
+    }
+
+    /// Answers a file dialog that an app opened, as if the user picked the paths in
+    /// it, or cancels it without paths. Apps ask through the desktop portal instead
+    /// of showing a dialog window, so no window appears: a note announces each
+    /// dialog, saying what it asks for. The app waits until it is answered.
+    #[tool]
+    async fn answer_file_dialog(
+        &self,
+        Parameters(params): Parameters<AnswerFileDialogParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = FileDialogId(params.dialog_id);
+        let paths = params
+            .paths
+            .map(|paths| paths.into_iter().map(PathBuf::from).collect());
+        let (result, window) = self
+            .run(move |state| {
+                let window = state
+                    .tessera()
+                    .file_dialog(id)
+                    .and_then(|dialog| dialog.window);
+                let window = window.map(|window| (window, state.tessera().commits(window)));
+                (state.answer_file_dialog(id, paths), window)
+            })
+            .await?;
+        if let Err(err) = result {
+            return Ok(tool_error(err));
+        }
+        // Let the app react, as after an input action
+        if let Some((window, commits)) = window {
+            self.settle(window, commits).await?;
+        }
+        let notes = self.notes.clone();
+        self.run(move |state| notes.queue(state)).await?;
+        Ok(CallToolResult::success(vec![ContentBlock::text("OK")]))
     }
 
     /// Asks a window to close, as its close button would. The app may close it, ask

@@ -575,6 +575,25 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   activation, if something needs it later, would be dbus-broker with the compositor
   as its controller (launcher), which then starts the services itself.
 
+## Desktop portal
+
+- The compositor owns `org.freedesktop.portal.Desktop` on its session bus and
+  serves `FileChooser` (version 4: `OpenFile`, `SaveFile`, `SaveFiles`) itself
+  with zbus, on a thread of its own (`src/portal.rs`). No stock
+  `xdg-desktop-portal`: it needs systemd activation, the document portal's FUSE
+  mount and the permission store, and it would show a real dialog that the agent
+  then has to drive. Apps get `GTK_USE_PORTAL=1`; Chromium uses the portal on its
+  own once `FileChooser` is version 3 or later.
+- A dialog is reported as an event note (`File dialog N opened by window W ...`,
+  with the title, what it asks for, the starting folder and the filters) and
+  answered with `answer_file_dialog` (`paths`, or none to cancel). The window
+  comes from the `wayland:` parent handle (xdg-foreign) or, without one, the
+  caller's last window, found by its PID. The tool checks the paths (absolute; a
+  file to open exists, a folder to save in exists) before the app sees them, so
+  a mistake is an error the agent can fix instead of an app error dialog.
+- Only file URIs: no document portal, so apps get the agent's paths unchanged.
+  Choices (`choices` option) and `current_filter` are ignored.
+
 ## Accessibility
 
 - The compositor starts `at-spi-bus-launcher` on the session bus (under
