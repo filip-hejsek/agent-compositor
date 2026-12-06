@@ -112,6 +112,9 @@ pub enum InputError {
     NoTouchPoint(u32),
     /// Text contains a control character that can't be typed.
     ControlCharacter(char),
+    /// No text field takes text from the input method now
+    /// ([`Tessera::text_input`]).
+    NoTextInput,
 }
 
 impl fmt::Display for InputError {
@@ -121,6 +124,7 @@ impl fmt::Display for InputError {
             Self::NoDevice(device) => write!(f, "no {device} is plugged in"),
             Self::NoTouchPoint(id) => write!(f, "touch point {id} is not down"),
             Self::ControlCharacter(c) => write!(f, "cannot type control character {c:?}"),
+            Self::NoTextInput => write!(f, "no text field takes text from an input method"),
         }
     }
 }

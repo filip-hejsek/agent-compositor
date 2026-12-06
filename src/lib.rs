@@ -43,6 +43,7 @@ mod record;
 mod render;
 mod screenshot;
 mod state;
+mod text_input;
 mod touch;
 
 pub use clients::{ClientId, ClientInfo, ClientState};
@@ -58,4 +59,5 @@ pub use proctree::run_shim_if_requested;
 pub use record::Frame;
 pub use screenshot::{Screenshot, ScreenshotError};
 pub use state::{Commits, Event, Tessera, WindowId, WindowInfo};
+pub use text_input::TextInputInfo;
 pub use touch::TouchEvent;

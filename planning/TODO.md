@@ -44,8 +44,11 @@ the agent layer. Next candidates:
   between the seats, which the protocol allows when each client sees only one
   seat, but Smithay's selection state is per seat.
 - Typing characters that aren't on the keyboard switches the client to a temporary
-  keymap. Clients with `text-input-v3` could get the text through an input method
-  instead.
+  keymap. Committing them through text input instead (`Tessera::commit_text`)
+  reorders mixed text in GTK 3, which applies commits before earlier key events;
+  it would need to wait for the client to handle the keys first.
+- An agent interface (MCP tools) for text input: which kind of field is focused,
+  and committing or composing text as an input method.
 
 ## MCP server
 

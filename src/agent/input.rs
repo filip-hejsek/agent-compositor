@@ -45,6 +45,8 @@ pub enum InputError {
     KeyNotOnKeyboard(String),
     /// Text contains a control character that can't be typed.
     ControlCharacter(char),
+    /// No text field takes text from the input method now.
+    NoTextInput,
     /// The pointer can't leave this window while a mouse button is pressed in it.
     ButtonHeld(WindowId),
     /// The keyboard focus can't leave this window while keys are held in it.
@@ -82,6 +84,7 @@ impl fmt::Display for InputError {
             Self::UnknownKey(name) => write!(f, "unknown key {name:?}"),
             Self::KeyNotOnKeyboard(name) => write!(f, "key {name:?} is not on the keyboard"),
             Self::ControlCharacter(c) => write!(f, "cannot type control character {c:?}"),
+            Self::NoTextInput => write!(f, "no text field takes text from an input method"),
             Self::ButtonHeld(id) => write!(
                 f,
                 "a mouse button is pressed in window {id}; release it there first"
@@ -109,6 +112,7 @@ impl From<crate::InputError> for InputError {
             crate::InputError::NoDevice(device) => Self::NoDevice(device),
             crate::InputError::NoTouchPoint(id) => Self::NoTouchPoint(id),
             crate::InputError::ControlCharacter(c) => Self::ControlCharacter(c),
+            crate::InputError::NoTextInput => Self::NoTextInput,
         }
     }
 }

@@ -41,7 +41,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
   `refresh()`, `now()`, `advance_clock()`, `send_frames()`, `report_commits()`,
   `record_window()`, `add_device()`, `remove_device()`, `cursor()`,
-  `exported_window()`, and the input methods
+  `exported_window()`, `text_input()`, `commit_text()`, `set_preedit()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `pointer_axis()`,
   `touch()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
   server, `examples/stdin.rs`, the tests) are built only on that API.
@@ -105,9 +105,18 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - Protocols are those a desktop compositor commonly has, so apps take the code
   paths they take there: besides the core ones, xdg-output, primary selection,
   xdg-activation, presentation-time, xdg-foreign (v1 and v2), xdg-dialog,
-  cursor-shape, viewporter and single-pixel-buffer (both drawn by Smithay's
+  cursor-shape, text-input-v3, input-method-v2, viewporter and single-pixel-buffer (both drawn by Smithay's
   renderer). Rejected for now: linux-dmabuf (rendering is Pixman-only and clients
   fall back to shm), security-context, idle-inhibit, fractional-scale (above).
+- Tessera is the input method (text-input-v3, Smithay's compositor input method),
+  as IBus is on GNOME, so apps enable text input on focused text fields (GTK 3
+  does). `Tessera::text_input` gives the active field's window and content type
+  (purpose and hint, as the client enabled it; later changes aren't seen), and
+  `commit_text`/`set_preedit` send text as an input method does. Input method
+  clients (input-method-v2, such as fcitx5) can run too, with their popups.
+  `type_text` still types characters missing from the keymap with a temporary
+  keymap, not `commit_string`: GTK 3 applies commits before key events it
+  received earlier, so mixed text came out of order.
 - xdg-foreign is Tessera's own (`src/foreign.rs`), not Smithay's: Smithay has only
   v2, which GTK 3 lacks, and no way to look a handle up, which the portal needs
   for a request's `wayland:<handle>` parent (`Tessera::exported_window`). Both

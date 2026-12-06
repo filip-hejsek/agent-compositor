@@ -68,6 +68,9 @@ use wayland_protocols::{
         zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
     },
     wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+    wp::text_input::zv3::client::{
+        zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
+    },
     wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     xdg::decoration::zv1::client::{
         zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
@@ -91,6 +94,9 @@ use wayland_protocols::{
         xdg_toplevel::XdgToplevel,
         xdg_wm_base::{self, XdgWmBase},
     },
+};
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2, zwp_input_method_v2::ZwpInputMethodV2,
 };
 
 /// How long any wait may take before the test fails.
@@ -497,6 +503,8 @@ record_events! {
     ImportedV1(ZxdgImportedV1);
     ImportedV2(ZxdgImportedV2);
     Decoration(ZxdgToplevelDecorationV1);
+    TextInput(ZwpTextInputV3);
+    InputMethod(ZwpInputMethodV2);
 }
 
 // Interfaces without events
@@ -520,6 +528,8 @@ delegate_noop!(ClientState: ZxdgDecorationManagerV1);
 delegate_noop!(ClientState: WpViewporter);
 delegate_noop!(ClientState: WpViewport);
 delegate_noop!(ClientState: WpSinglePixelBufferManagerV1);
+delegate_noop!(ClientState: ZwpTextInputManagerV3);
+delegate_noop!(ClientState: ZwpInputMethodManagerV2);
 // Only lists formats, which the harness doesn't check
 delegate_noop!(ClientState: ignore WlShm);
 

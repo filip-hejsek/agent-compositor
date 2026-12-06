@@ -21,7 +21,10 @@ use smithay::{
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
-        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
+        wayland_protocols::wp::{
+            presentation_time::server::wp_presentation_feedback,
+            text_input::zv3::server::zwp_text_input_v3::{ContentHint, ContentPurpose},
+        },
         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationMode,
         wayland_server::{Display, DisplayHandle, protocol::wl_surface::WlSurface},
     },
@@ -29,6 +32,7 @@ use smithay::{
     wayland::{
         compositor::{CompositorState, get_parent, with_states},
         cursor_shape::CursorShapeManagerState,
+        input_method::InputMethodManagerState,
         output::OutputManagerState,
         presentation::{PresentationState, Refresh},
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
@@ -41,6 +45,7 @@ use smithay::{
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
+        text_input::{TextInputManagerState, TextInputSeat},
         viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
     },
@@ -148,6 +153,8 @@ pub struct Tessera {
     pub(crate) clipboard: crate::clipboard::Clipboard,
     /// The cursor the client under the pointer asked for.
     pub(crate) cursor: CursorImageStatus,
+    /// The content type of the active text input, as it was enabled.
+    pub(crate) text_input_content: Option<(ContentHint, ContentPurpose)>,
     /// Toplevels exported with `xdg-foreign`.
     pub(crate) foreign: crate::foreign::Foreign,
 
@@ -226,6 +233,11 @@ impl Tessera {
             crate::devices::plug(&mut seat, device);
         }
 
+        // Apps can take text from an input method: Tessera, or a client such as fcitx5
+        TextInputManagerState::new::<Self>(&dh);
+        InputMethodManagerState::new::<Self, _>(&dh, |_| true);
+        seat.text_input().set_compositor_input_method(true);
+
         let output = crate::output::create_virtual_output(
             &dh,
             "virtual-1",
@@ -291,6 +303,7 @@ impl Tessera {
             clipboard: Default::default(),
             cursor: CursorImageStatus::default_named(),
             foreign: Default::default(),
+            text_input_content: None,
 
             compositor_state,
             xdg_shell_state,
