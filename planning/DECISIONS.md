@@ -557,6 +557,24 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   shim stays outside, so freezing and `cgroup.kill` don't reach it); if that fails,
   the tree goes on without one.
 
+## Session bus
+
+- Each compositor starts its own `dbus-daemon` as the started apps' session bus
+  (`Config::session_bus`, on in the MCP server, off by default for tests;
+  `--no-session-bus` turns it off). `Tessera::command` sets
+  `DBUS_SESSION_BUS_ADDRESS`. Its socket and configuration are in
+  `$XDG_RUNTIME_DIR/<wayland socket>.bus/`, removed when `Tessera` is dropped. The
+  daemon runs under `proctree`, so it goes away with the compositor. Plain
+  `dbus-daemon`, since `dbus-broker` activates only through systemd. Rejected: the
+  host's session bus (apps of different compositors would see each other and the
+  host's services, and the host's portal would show dialogs on the real screen),
+  and `dbus-run-session` (no control over the configuration).
+- Nothing is activated on it (no service directory): services the apps need are
+  started by the compositor, under `proctree`, so all supervision is in one place
+  and host services such as dconf or systemd can't be started by accident. D-Bus
+  activation, if something needs it later, would be dbus-broker with the compositor
+  as its controller (launcher), which then starts the services itself.
+
 ## stdin driver
 
 - Kept as `examples/stdin.rs` for debugging, once the MCP server became the main

@@ -25,11 +25,16 @@ pub struct Config {
     /// [`Tessera::set_decoration_mode`](crate::Tessera::set_decoration_mode) says
     /// otherwise for the window.
     pub server_side_decorations: bool,
+    /// Whether to start a private D-Bus session bus for the started apps
+    /// ([`Tessera::command`](crate::Tessera::command) connects them to it). Nothing
+    /// on it is started on demand (D-Bus activation): only what the compositor
+    /// starts itself is there. Needs `dbus-daemon`; without it, apps get no bus.
+    pub session_bus: bool,
 }
 
 impl Default for Config {
     /// A 1280×720 output at scale 1, with frames on a timer ([`FrameClock::Timer`]),
-    /// a pointer and a keyboard, and client-side decorations.
+    /// a pointer and a keyboard, client-side decorations, and no session bus.
     fn default() -> Self {
         Self {
             output_size: (1280, 720).into(),
@@ -37,6 +42,7 @@ impl Default for Config {
             frame_clock: FrameClock::Timer,
             devices: &[InputDevice::Pointer, InputDevice::Keyboard],
             server_side_decorations: false,
+            session_bus: false,
         }
     }
 }

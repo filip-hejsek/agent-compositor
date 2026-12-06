@@ -84,6 +84,7 @@ a new one if it was resized since.
 | `--scale N` | `1` | The output's scale, an integer from 1 to 4. Apps draw at N times the logical size, so screenshots are N times as large and sharper. Fractional scales aren't supported. |
 | `--max-screenshot N` | `1568` | The most pixels on a screenshot's long edge. |
 | `--max-screenshot-tokens N` | `1450` | The most image tokens in a screenshot, counted as ⌈w/28⌉ × ⌈h/28⌉. |
+| `--no-session-bus` | | Don't start a private D-Bus session bus for the started apps. The bus needs `dbus-daemon`. |
 
 Screenshots (and zoomed images) beyond either limit are scaled down, and the
 screenshot's text line says so (`Window 3, 1400×788 pixels (scaled down from

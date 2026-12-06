@@ -16,6 +16,8 @@ Options:
                                are scaled down [default: 1568]
   --max-screenshot-tokens N    Most image tokens per screenshot, counted as
                                ceil(w/28) * ceil(h/28) [default: 1450]
+  --no-session-bus             Don't start a private D-Bus session bus (with the
+                               accessibility bus) for started apps
   -h, --help                   Print this help
 ";
 
@@ -63,7 +65,10 @@ struct Options {
 
 /// The settings from command-line arguments, or `None` for `--help`.
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
-    let mut config = Config::default();
+    let mut config = Config {
+        session_bus: true,
+        ..Config::default()
+    };
     let mut image_limits = ImageLimits::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -98,6 +103,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
             "--max-screenshot-tokens" => {
                 image_limits.max_tokens = number(&name, &value()?)?;
             }
+            "--no-session-bus" if inline.is_none() => config.session_bus = false,
             _ => return Err(format!("unknown option {name:?}")),
         }
     }
@@ -133,7 +139,17 @@ mod tests {
 
     #[test]
     fn options() {
-        assert_eq!(parse(&[]), Ok(Some(Options::default())));
+        let defaults = parse(&[]).unwrap().unwrap();
+        assert_eq!(defaults.image_limits, ImageLimits::default());
+        assert_eq!(
+            defaults.config,
+            Config {
+                session_bus: true,
+                ..Config::default()
+            }
+        );
+        let options = parse(&["--no-session-bus"]).unwrap().unwrap();
+        assert!(!options.config.session_bus);
         assert_eq!(parse(&["--help"]), Ok(None));
         let options = parse(&[
             "--output-size",

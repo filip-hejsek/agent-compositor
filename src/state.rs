@@ -159,6 +159,9 @@ pub struct Tessera {
     pub(crate) decorations: crate::decorations::Decorations,
     /// Toplevels exported with `xdg-foreign`.
     pub(crate) foreign: crate::foreign::Foreign,
+    /// The started apps' D-Bus session bus, if [`Config::session_bus`] is set and it
+    /// could be started.
+    session_bus: Option<crate::bus::SessionBus>,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -281,6 +284,19 @@ impl Tessera {
             })
             .expect("Failed to init the exit channel.");
 
+        let session_bus = config
+            .session_bus
+            .then(|| {
+                let runtime_dir =
+                    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
+                let mut name = socket_name.clone();
+                name.push(".bus");
+                crate::bus::SessionBus::start(runtime_dir.join(name))
+                    .inspect_err(|err| tracing::warn!("no D-Bus session bus for apps: {err}"))
+                    .ok()
+            })
+            .flatten();
+
         Self {
             display_handle: dh,
 
@@ -307,6 +323,7 @@ impl Tessera {
             foreign: Default::default(),
             decorations: Default::default(),
             text_input_content: None,
+            session_bus,
 
             compositor_state,
             xdg_shell_state,
@@ -414,10 +431,21 @@ impl Tessera {
 
     /// A command for starting `program` as a client of this compositor, with
     /// [`Tessera::spawn`].
+    ///
+    /// With a session bus ([`Config::session_bus`]), it connects to that bus.
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command.env("WAYLAND_DISPLAY", &self.socket_name);
+        if let Some(bus) = &self.session_bus {
+            command.env("DBUS_SESSION_BUS_ADDRESS", bus.address());
+        }
         command
+    }
+
+    /// The address of the started apps' D-Bus session bus, if there is one
+    /// ([`Config::session_bus`]).
+    pub fn session_bus_address(&self) -> Option<&str> {
+        self.session_bus.as_ref().map(|bus| bus.address())
     }
 
     /// The ID the next window will get. Windows created later have this ID or a

@@ -26,6 +26,7 @@
 
 pub mod agent;
 mod apps;
+mod bus;
 mod clients;
 mod clipboard;
 mod commits;
