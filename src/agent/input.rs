@@ -45,7 +45,7 @@ pub enum InputError {
     KeyNotOnKeyboard(String),
     /// Text contains a control character that can't be typed.
     ControlCharacter(char),
-    /// No text field takes text from the input method now.
+    /// No text field in the window takes text from the input method now.
     NoTextInput,
     /// The pointer can't leave this window while a mouse button is pressed in it.
     ButtonHeld(WindowId),
@@ -84,7 +84,11 @@ impl fmt::Display for InputError {
             Self::UnknownKey(name) => write!(f, "unknown key {name:?}"),
             Self::KeyNotOnKeyboard(name) => write!(f, "key {name:?} is not on the keyboard"),
             Self::ControlCharacter(c) => write!(f, "cannot type control character {c:?}"),
-            Self::NoTextInput => write!(f, "no text field takes text from an input method"),
+            Self::NoTextInput => write!(
+                f,
+                "no text field in the window takes text from an input method: none is \
+                 focused, or the app doesn't support text input; use type instead"
+            ),
             Self::ButtonHeld(id) => write!(
                 f,
                 "a mouse button is pressed in window {id}; release it there first"
@@ -242,6 +246,26 @@ impl Agent {
         self.check_window(id)?;
         self.seat.check_focus(id)?;
         Ok(self.tessera.focus_window(id)?)
+    }
+
+    /// The window whose focused text field takes text from the input method, if any.
+    pub fn text_input_window(&self) -> Option<WindowId> {
+        self.tessera.text_input()?.window
+    }
+
+    /// Inserts text literally into the focused text field of a window that has
+    /// keyboard focus, as an input method does ([`Tessera::commit_text`]).
+    ///
+    /// Fails with [`InputError::NoTextInput`] if no text field there takes text from
+    /// the input method.
+    ///
+    /// [`Tessera::commit_text`]: crate::Tessera::commit_text
+    pub fn insert_text(&mut self, id: WindowId, text: &str) -> Result<(), InputError> {
+        self.check_window(id)?;
+        if self.text_input_window() != Some(id) {
+            return Err(InputError::NoTextInput);
+        }
+        Ok(self.tessera.commit_text(text)?)
     }
 
     /// Gives a window keyboard focus and puts the pointer in it: at `position` (as for

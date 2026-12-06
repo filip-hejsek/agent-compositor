@@ -59,6 +59,7 @@ claude mcp add agent-compositor -- /path/to/agent-compositor
 | `mouse_move` | Moves the pointer to `coordinate`. |
 | `scroll` | Scrolls `scroll_amount` wheel clicks in `scroll_direction` (`up`, `down`, `left`, `right`). |
 | `type` | Types `text`. |
+| `insert_text` | Inserts `text` literally through the input method, without key presses; fails if the focused field doesn't support text input. |
 | `key` | Presses a key or combination (`text`, such as `Return` or `ctrl+s`), `repeat` times. |
 | `hold_key` | Holds a key or combination (`text`) down for `duration` seconds (up to 300), then releases it. |
 | `left_mouse_down`, `left_mouse_up` | Presses or releases the left button where the pointer is; move it with `mouse_move` in between. |

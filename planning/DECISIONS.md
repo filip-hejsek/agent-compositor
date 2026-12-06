@@ -115,9 +115,18 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (purpose and hint, as the client enabled it; later changes aren't seen), and
   `commit_text`/`set_preedit` send text as an input method does. Input method
   clients (input-method-v2, such as fcitx5) can run too, with their popups.
-  `type_text` still types characters missing from the keymap with a temporary
-  keymap, not `commit_string`: GTK 3 applies commits before key events it
-  received earlier, so mixed text came out of order.
+  `type_text` (and the `type` tool) stays keystrokes, with a temporary keymap for
+  characters missing from the keymap, in every app: committing those through text
+  input put them out of order in GTK 3 (it applies commits before key events it
+  received earlier), and switching on whether the focused field has text input
+  would make `type` behave differently between apps.
+- The `insert_text` tool inserts text literally through the input method
+  (`Agent::insert_text`, `commit_string`), as an alternative to pasting: no key
+  events, newlines as they are. It focuses the window, waits up to 500 ms for the
+  focused field to enable text input (clients do so after getting focus), and
+  fails with a hint to use `type` if none does, rather than falling back to
+  keystrokes. GTK 3 and Chrome 158 support text input; SDL apps and many games
+  don't.
 - xdg-foreign is Tessera's own (`src/foreign.rs`), not Smithay's: Smithay has only
   v2, which GTK 3 lacks, and no way to look a handle up, which the portal needs
   for a request's `wayland:<handle>` parent (`Tessera::exported_window`). Both

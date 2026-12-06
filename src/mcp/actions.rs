@@ -3,7 +3,7 @@
 //! Each action is parsed into an [`Action`], which can be checked without changing
 //! anything ([`Action::validate`], for batches) and performed ([`Server::perform`]).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmcp::{
     ErrorData as McpError,
@@ -23,6 +23,11 @@ use crate::{
     MouseButton, WindowId,
     agent::{Agent, InputError},
 };
+
+/// How long insert_text waits for the focused text field to enable text input, and
+/// how often it checks.
+const TEXT_INPUT_WAIT: Duration = Duration::from_millis(500);
+const TEXT_INPUT_POLL: Duration = Duration::from_millis(20);
 
 /// Steps of the pointer between the ends of a drag, and the time between them.
 const DRAG_STEPS: u32 = 10;
@@ -154,6 +159,17 @@ pub(super) struct TypeParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub(super) struct InsertTextParams {
+    /// The window ID, from list_windows.
+    window_id: u64,
+    /// The text to insert, exactly as it is, newlines included.
+    text: String,
+    /// Also return a screenshot of the window, taken after the action has settled.
+    #[serde(default)]
+    screenshot: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub(super) struct KeyParams {
     /// The window ID, from list_windows.
     window_id: u64,
@@ -204,6 +220,7 @@ enum ActionName {
     LeftMouseUp,
     Scroll,
     Type,
+    InsertText,
     Key,
     HoldKey,
     Wait,
@@ -223,6 +240,7 @@ impl ActionName {
             Self::LeftMouseUp => "left_mouse_up",
             Self::Scroll => "scroll",
             Self::Type => "type",
+            Self::InsertText => "insert_text",
             Self::Key => "key",
             Self::HoldKey => "hold_key",
             Self::Wait => "wait",
@@ -238,6 +256,7 @@ pub(super) enum Action {
     MouseButton(MouseButtonParams, ButtonState),
     Scroll(ScrollParams),
     Type(TypeParams),
+    InsertText(InsertTextParams),
     Key(KeyParams),
     HoldKey(HoldKeyParams),
     Wait(WaitParams),
@@ -259,6 +278,7 @@ impl Action {
             ActionName::LeftMouseUp => Self::MouseButton(parse(input)?, ButtonState::Released),
             ActionName::Scroll => Self::Scroll(parse(input)?),
             ActionName::Type => Self::Type(parse(input)?),
+            ActionName::InsertText => Self::InsertText(parse(input)?),
             ActionName::Key => Self::Key(parse(input)?),
             ActionName::HoldKey => Self::HoldKey(parse(input)?),
             ActionName::Wait => Self::Wait(parse(input)?),
@@ -274,6 +294,7 @@ impl Action {
             Self::MouseButton(params, _) => params.window_id,
             Self::Scroll(params) => params.window_id,
             Self::Type(params) => params.window_id,
+            Self::InsertText(params) => params.window_id,
             Self::Key(params) => params.window_id,
             Self::HoldKey(params) => params.window_id,
             Self::Wait(_) => return None,
@@ -290,6 +311,7 @@ impl Action {
             Self::MouseButton(params, _) => params.screenshot,
             Self::Scroll(params) => params.screenshot,
             Self::Type(params) => params.screenshot,
+            Self::InsertText(params) => params.screenshot,
             Self::Key(params) => params.screenshot,
             Self::HoldKey(params) => params.screenshot,
             Self::Wait(_) => false,
@@ -344,7 +366,9 @@ impl Action {
                 Self::Key(KeyParams { text, .. }) | Self::HoldKey(HoldKeyParams { text, .. }) => {
                     parse_key_combo(state, text).map(|_| ())
                 }
-                Self::MouseButton(..) | Self::Wait(_) => Ok(()),
+                // Whether a text field takes the text shows only once the window has
+                // focus
+                Self::MouseButton(..) | Self::InsertText(_) | Self::Wait(_) => Ok(()),
             }
         };
         check(state).map_err(|err| err.to_string())
@@ -414,6 +438,7 @@ impl Server {
                 })
                 .await
             }
+            Action::InsertText(params) => self.commit_text_input(params).await,
             Action::Key(params) => {
                 let id = WindowId(params.window_id);
                 let repeat = params.repeat.unwrap_or(1);
@@ -452,6 +477,29 @@ impl Server {
             self.settle(id, commits).await?;
         }
         Ok(result.map_err(|err| err.to_string()))
+    }
+
+    /// Focuses the window, waits for its focused text field to enable text input, if
+    /// it has one, and commits the text through the input method.
+    async fn commit_text_input(&self, params: InsertTextParams) -> Result<Outcome, McpError> {
+        let id = WindowId(params.window_id);
+        let focused = self.run(move |state| state.focus_window(id)).await?;
+        if let Err(err) = focused {
+            return Ok(Err(err.to_string()));
+        }
+        // A client enables text input in response to getting focus
+        let deadline = Instant::now() + TEXT_INPUT_WAIT;
+        while Instant::now() < deadline {
+            let active = self
+                .run(move |state| state.text_input_window() == Some(id))
+                .await?;
+            if active {
+                break;
+            }
+            tokio::time::sleep(TEXT_INPUT_POLL).await;
+        }
+        self.input(id, move |state| state.insert_text(id, &params.text))
+            .await
     }
 
     async fn click(

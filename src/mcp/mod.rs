@@ -52,8 +52,8 @@ mod actions;
 mod schema;
 
 use actions::{
-    Action, ClickParams, DragParams, HoldKeyParams, KeyParams, MouseButtonParams, MouseMoveParams,
-    RunActionsParams, ScrollParams, TypeParams, WaitParams,
+    Action, ClickParams, DragParams, HoldKeyParams, InsertTextParams, KeyParams, MouseButtonParams,
+    MouseMoveParams, RunActionsParams, ScrollParams, TypeParams, WaitParams,
 };
 
 const INSTRUCTIONS: &str = "\
@@ -1059,6 +1059,20 @@ impl Server {
         Parameters(params): Parameters<TypeParams>,
     ) -> Result<CallToolResult, McpError> {
         self.act(Action::Type(params)).await
+    }
+
+    /// Inserts text literally into the focused text field of a window, through the
+    /// input method (as when picking a word in a Chinese or Japanese input method),
+    /// without key presses: newlines and any characters are inserted as they are,
+    /// and the app sees no key events. An alternative to pasting from the clipboard.
+    /// Fails if no text field in the window takes text from an input method (none is
+    /// focused, or the app lacks support, as many games do); use type then.
+    #[tool]
+    async fn insert_text(
+        &self,
+        Parameters(params): Parameters<InsertTextParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.act(Action::InsertText(params)).await
     }
 
     /// Presses a key or key combination in a window, sent to whatever has keyboard

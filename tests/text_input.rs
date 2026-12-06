@@ -139,3 +139,16 @@ fn input_method_clients_get_text_fields() {
         .collect();
     assert_eq!(commits, ["ok"]);
 }
+
+#[test]
+fn agents_insert_text_only_into_text_fields() {
+    use agent_compositor::agent::{ImageLimits, InputError as AgentError};
+    let mut harness = Harness::agent(Default::default(), ImageLimits::default());
+    let mut client = harness.connect();
+    let window = harness.create_window(&mut client);
+    harness.state.focus_window(window.id).unwrap();
+    assert_eq!(
+        harness.state.insert_text(window.id, "x"),
+        Err(AgentError::NoTextInput)
+    );
+}

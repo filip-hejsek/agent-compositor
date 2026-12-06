@@ -1,7 +1,7 @@
 //! Text input (`zwp_text_input_v3`) and input methods (`zwp_input_method_v2`).
 //!
 //! Tessera itself acts as an input method, as GNOME does with IBus, so apps that
-//! support text input (GTK, Qt, Chromium with `--enable-wayland-ime`) enable it on
+//! support text input (GTK, Qt, Chromium) enable it on
 //! their text fields, which tells what kind of text a field wants
 //! ([`Tessera::text_input`]), and take text from it ([`Tessera::commit_text`],
 //! [`Tessera::set_preedit`]). Input method clients, such as fcitx5, can run too.
