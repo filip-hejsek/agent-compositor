@@ -24,18 +24,17 @@ the agent layer. Next candidates:
 
 ## Control CLI
 
-The `tessera` CLI and its socket are built (see DECISIONS.md), with `windows`,
-`clients`, `run`, `screenshot`, `events` and `wait`. Next:
+The `tessera` CLI and its socket are built (see DECISIONS.md), with the window,
+input and clipboard commands. Next:
 
-- Window and input commands (close, resize, click, key, type, ...). Coordinates are
-  logical unless they name a screenshot (`--screenshot ID`, the ID printed by
-  `screenshot`), never the window's latest screenshot implicitly. Needs the agent
-  layer to keep screenshot frames by ID.
 - The core's testing features: devices, touch, scroll sources, decoration mode,
   text input and preedit, commit reports (in `events`), recording (a PNG per frame
   plus a JSON line with its damage and time).
 - App output: `run` could write the app's stdout and stderr to a file; today they
   go to the compositor's log, which the agent can't see.
+- Open question: IDs for MCP screenshots too (in their text line), so a script can
+  use coordinates from a screenshot the agent saw inline, rather than taking another
+  with the CLI and reading the file.
 - Later: a single `tessera` MCP tool (a command line in, text out) on the same
   requests, for hosts without a shell.
 - Standalone mode (`agent-compositor serve`): the control socket without MCP, for

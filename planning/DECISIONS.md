@@ -273,13 +273,21 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   series of finger frames timed by the clock, then a stop, after which clients
   scroll kinetically (checked with the GTK test app). `pointer_scroll` is the wheel
   shortcut the MCP `scroll` tool uses: 15 logical pixels and 120 per click, one
-  frame per click.- Agent layer: pointer positions are in the pixel space of the window's last screenshot (whose
-  origin is the window geometry's top-left corner). Positions need a screenshot
+  frame per click.
+- Agent layer: pointer positions (`Position`) are in the pixel space of the
+  window's last screenshot (the MCP tools'), of a screenshot kept by ID
+  (`Agent::keep_screenshot`, the CLI's), or logical; screenshots' origin is the
+  window geometry's top-left corner. Screenshot positions need the screenshot
   first, and are rejected if the window changed size or scale since, rather than
-  rescaled, because the layout may have reflowed. Positions outside the last
-  screenshot are rejected. The screenshot's frame (`ScreenshotFrame`) records its
-  image pixels per logical pixel on each axis (output scale times the downscale
-  factor), which `pointer_move`, `cursor_position` and `zoom` map through.
+  rescaled, because the layout may have reflowed, and if they are outside it.
+  Logical positions outside the window and its popups are rejected too
+  (`OutsideWindow`), to catch mistakes. The screenshot's frame (`ScreenshotFrame`)
+  records its image pixels per logical pixel on each axis (output scale times the
+  downscale factor), which `pointer_move`, `cursor_position` and `zoom` map
+  through. Kept screenshots are separate from the latest one, so keeping one
+  doesn't change what MCP coordinates mean; the 1024 newest are kept, and those of
+  closed windows forgotten. A kept screenshot's coordinates only work for its own
+  window (`OtherWindow`).
 - Agent layer: each window remembers where the pointer last was in it, so clicks
   without a position work after the pointer was used in another window. The core
   only knows where the pointer is now (`Tessera::pointer_location`), and forgets it
@@ -378,7 +386,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   of one turn concurrently and doesn't stop after a failure. The standalone tools
   stay, since models are better at single calls. Each action is an `Action`
   (`src/mcp/actions.rs`), parsed into the standalone tool's params struct, and
-  performed by one function (`Server::perform`) for both. Its schema is loose
+  performed for both as the driver's `Input` (`src/driver/input.rs`), which the CLI's
+  input commands share, and validated with `Input::validate`. Its schema is loose
   (`{action, input}`, with `input` any object), since inlining every action's
   schema would cost thousands of tokens in every request; inputs are checked in
   code, rejecting unknown parameters and `screenshot` (the batch has
@@ -494,7 +503,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   error. The text is returned as its own text block, with any remarks in separate
   blocks, so it is exact.
 - `left_click_drag` moves the pointer in 10 steps, 10 ms apart, so apps see a drag
-  and have time to start drag and drop. Other actions send all their events at once.
+  and have time to start drag and drop. The steps are interpolated in logical
+  coordinates, checked against the window rather than the screenshot, so a window
+  that resizes during a drag doesn't stop it. Other actions send all their events at once.
 
 ## Apps
 
@@ -612,8 +623,24 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `screenshot --fit` scales down to the MCP image limits. A CLI screenshot doesn't
   become the window's latest screenshot for the MCP tools
   (`Agent::fitted_screenshot`), so adding one to a script for debugging doesn't
-  change what MCP coordinates mean. For the same reason, CLI coordinates (with the
-  input commands, still to come) are logical unless they name a screenshot.
+  change what MCP coordinates mean. For the same reason, CLI positions are logical
+  (relative to the window geometry, as the core takes them) unless they name a
+  screenshot (`--screenshot ID`, the ID `screenshot` prints), never the window's
+  latest screenshot implicitly. Screenshots therefore get IDs; MCP screenshots
+  don't, to keep their text as it is.
+- The input commands (`click`, `move`, `drag`, `mouse-down`/`mouse-up`, `scroll`,
+  `type`, `insert`, `key`, `hold-key`) go through the same `Input` as the MCP tools,
+  with the agent layer's checks (held buttons and keys, released buttons), and
+  settle like them unless `--no-wait`. They take positions as `--at X,Y` (`--from`,
+  `--to` for `drag`), optional where the MCP tools' are, so a missing position always
+  means "where the pointer last was". Beyond the MCP tools: any button for clicks,
+  drags and `mouse-down`, `--count`, `--steps`, and several key combinations in turn
+  (`key 3 ctrl+a Delete`). Text for `type`, `insert` and `clipboard set` comes from
+  stdin when omitted, exactly (so `echo` adds a Return). `close` and `resize` (in
+  logical pixels, clamped to the output) say whether the window closed and what
+  size was asked for. `pointer` prints the remembered position, logical or in a
+  screenshot's pixels, and the cursor's name. `clipboard get` prints the text
+  exactly, up to 64 MiB, with warnings on stderr if it was cut or not UTF-8.
 - `run` starts the program in the CLI's working directory, with `-e NAME=VALUE`
   variables, and waits like `start_app` (`--timeout`, 5 s by default). A program
   that exits unsuccessfully or opens no window in time is an error, so scripts

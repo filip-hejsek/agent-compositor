@@ -8,7 +8,7 @@
 
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -18,7 +18,10 @@ use clap::{Parser, Subcommand};
 
 use super::{
     SOCKET_ENV,
-    protocol::{Request, Response, format_event, format_result},
+    protocol::{
+        ClipboardRequest, ClipboardResult, ClipboardSetArgs, Request, Response, TextArgs,
+        format_event, format_result,
+    },
     socket_dir,
 };
 
@@ -83,7 +86,7 @@ fn print(line: &str) -> Result<(), Error> {
 fn run(cli: Cli) -> Result<(), Error> {
     let request = match cli.command {
         Command::Instances => return print_instances(cli.socket),
-        Command::Request(request) => absolute_paths(request)?,
+        Command::Request(request) => prepare(request)?,
     };
     let path = match cli.socket {
         Some(path) => path,
@@ -110,8 +113,23 @@ fn run(cli: Cli) -> Result<(), Error> {
                 return Ok(());
             }
             Response::Ok(value) => {
-                let text = format_result(&request, value)
-                    .map_err(|err| format!("bad response from the compositor: {err}"))?;
+                let bad =
+                    |err: serde_json::Error| format!("bad response from the compositor: {err}");
+                if let Request::Clipboard(ClipboardRequest::Get(_)) = request {
+                    let clipboard: ClipboardResult = serde_json::from_value(value).map_err(bad)?;
+                    if clipboard.truncated {
+                        eprintln!("tessera: the text was cut at 64 MiB");
+                    }
+                    if clipboard.lossy {
+                        eprintln!(
+                            "tessera: the text wasn't valid UTF-8; invalid bytes became U+FFFD"
+                        );
+                    }
+                    // Exactly as it is
+                    return (std::io::stdout().write_all(clipboard.text.as_bytes()))
+                        .map_err(|_| Error::Output);
+                }
+                let text = format_result(&request, value).map_err(bad)?;
                 if !text.is_empty() {
                     print(&text)?;
                 }
@@ -130,8 +148,8 @@ fn to_json(value: &impl serde::Serialize) -> Result<String, Error> {
 }
 
 /// Makes the request's paths absolute, since the compositor has another working
-/// directory, and gives `run` this one.
-fn absolute_paths(mut request: Request) -> Result<Request, String> {
+/// directory, gives `run` this one, and reads omitted text from stdin.
+fn prepare(mut request: Request) -> Result<Request, String> {
     let cwd = std::env::current_dir()
         .map_err(|err| format!("cannot get the current directory: {err}"))?;
     match &mut request {
@@ -144,7 +162,18 @@ fn absolute_paths(mut request: Request) -> Result<Request, String> {
             args.cwd = Some(cwd);
         }
         Request::Screenshot(args) => args.output = cwd.join(&args.output),
-        Request::Windows | Request::Clients | Request::Events(_) | Request::Wait(_) => {}
+        Request::Type(TextArgs { text, .. })
+        | Request::Insert(TextArgs { text, .. })
+        | Request::Clipboard(ClipboardRequest::Set(ClipboardSetArgs { text, .. }))
+            if text.is_none() =>
+        {
+            let mut stdin = String::new();
+            std::io::stdin()
+                .read_to_string(&mut stdin)
+                .map_err(|err| format!("cannot read the text from stdin: {err}"))?;
+            *text = Some(stdin);
+        }
+        _ => {}
     }
     Ok(request)
 }

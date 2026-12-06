@@ -21,6 +21,7 @@ use std::{
 
 use serde::Serialize;
 use serde_json::Value;
+use smithay::backend::input::ButtonState;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{
@@ -37,6 +38,7 @@ use crate::{
 };
 
 pub mod cli;
+mod input;
 pub mod protocol;
 
 use protocol::{
@@ -204,6 +206,21 @@ async fn execute(request: Request, driver: &Driver, write: &mut OwnedWriteHalf) 
         Request::Run(args) => run(driver, args).await,
         Request::Screenshot(args) => screenshot(driver, args).await,
         Request::Events(args) => events(driver, args, write).await,
+        Request::Close(args) => input::close(driver, args).await,
+        Request::Resize(args) => input::resize(driver, args).await,
+        Request::Focus(args) => input::focus(driver, args.window).await,
+        Request::Click(args) => input::click(driver, args).await,
+        Request::Move(args) => input::pointer_move(driver, args).await,
+        Request::Drag(args) => input::drag(driver, args).await,
+        Request::MouseDown(args) => input::mouse_button(driver, args, ButtonState::Pressed).await,
+        Request::MouseUp(args) => input::mouse_button(driver, args, ButtonState::Released).await,
+        Request::Scroll(args) => input::scroll(driver, args).await,
+        Request::Type(args) => input::text(driver, args, false).await,
+        Request::Insert(args) => input::text(driver, args, true).await,
+        Request::Key(args) => input::key(driver, args).await,
+        Request::HoldKey(args) => input::hold_key(driver, args).await,
+        Request::Pointer(args) => input::pointer(driver, args).await,
+        Request::Clipboard(request) => input::clipboard(driver, request).await,
         Request::Wait(WaitFor::Window(args)) => wait_window(driver, args).await,
         Request::Wait(WaitFor::Idle(args)) => {
             wait_idle(driver, WindowId(args.window), seconds(args.timeout)?).await
@@ -307,23 +324,13 @@ fn exit_info(status: std::process::ExitStatus) -> ExitInfo {
 async fn screenshot(driver: &Driver, args: ScreenshotArgs) -> Outcome {
     let id = WindowId(args.window);
     let fit = args.fit;
-    let (image, full_size) = driver
-        .run(move |state| {
-            if fit {
-                let shot = state.fitted_screenshot(id)?;
-                Ok((
-                    shot.image,
-                    [shot.full_size.w as u32, shot.full_size.h as u32],
-                ))
-            } else {
-                let image = state.tessera_mut().screenshot(id)?;
-                let size = [image.width, image.height];
-                Ok((image, size))
-            }
-        })
+    let (shot, screenshot) = driver
+        .run(move |state| state.keep_screenshot(id, fit))
         .await?
-        .map_err(|err: crate::ScreenshotError| format!("window {id}: {err}"))?;
+        .map_err(|err| format!("window {id}: {err}"))?;
+    let image = screenshot.image;
     let size = [image.width, image.height];
+    let full_size = [screenshot.full_size.w as u32, screenshot.full_size.h as u32];
     let path = args.output;
     // Encoding is slow for big windows, so keep it off the server's thread
     let written = tokio::task::spawn_blocking({
@@ -337,6 +344,7 @@ async fn screenshot(driver: &Driver, args: ScreenshotArgs) -> Outcome {
     .map_err(|err| err.to_string())?;
     written.map_err(|err| format!("cannot write {}: {err}", path.display()))?;
     json(ScreenshotResult {
+        id: shot.0,
         path,
         size,
         full_size,

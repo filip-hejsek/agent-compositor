@@ -142,6 +142,34 @@ fn cli() {
     let error = server.fails(&["wait", "window", "--timeout", "0.1"]);
     assert!(error.contains("no matching window"), "{error}");
 
+    // Input needs a window; mistakes in arguments are usage errors
+    let error = server.fails(&["click", "1", "--at", "1,1"]);
+    assert!(error.contains("no window with ID 1"), "{error}");
+    assert!(
+        server
+            .fails(&["hold-key", "1", "shift", "0"])
+            .contains("more than 0")
+    );
+    assert!(
+        server
+            .fails(&["click", "1", "--count", "0"])
+            .contains("--count")
+    );
+    for args in [
+        &["click", "1", "--screenshot", "2"][..],
+        &["click", "1", "--at", "1"],
+        &["key", "1"],
+        &["resize", "1", "100"],
+        &["scroll", "1", "sideways"],
+    ] {
+        assert_eq!(server.cli(args).status.code(), Some(2), "tessera {args:?}");
+    }
+    assert!(server.fails(&["clipboard", "get"]).contains("empty"));
+    server.ok(&["clipboard", "set", "a\nb"]);
+    assert_eq!(server.ok(&["clipboard", "get"]), "a\nb");
+    let primary = server.cli(&["clipboard", "get", "--primary"]);
+    assert_eq!(primary.status.code(), Some(1));
+
     // Events stream until the timeout
     let events = thread::scope(|scope| {
         let events = scope.spawn(|| server.ok(&["--json", "events", "--timeout", "2"]));

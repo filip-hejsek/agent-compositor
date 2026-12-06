@@ -753,7 +753,22 @@ def png_size(path):
     return [int.from_bytes(png[16:20]), int.from_bytes(png[20:24])]
 
 
+def app_lines_of(log):
+    """A function returning the test apps' new `APP ...` lines in a log on each call."""
+    seen = 0
+
+    def new_lines():
+        nonlocal seen
+        with open(log) as f:
+            lines = [line.strip() for line in f if line.startswith("APP ")]
+        new, seen = lines[seen:], len(lines)
+        return new
+
+    return new_lines
+
+
 def test_cli():
+    app_lines = app_lines_of("cli.log")
     with Client(log="cli.log") as c:
         instructions = c.initialize["result"].get("instructions", "")
         check(
@@ -781,7 +796,12 @@ def test_cli():
         # The CLI runs in the testing directory; screenshots go here
         path = os.path.abspath("cli.png")
         r = tessera("screenshot", str(wid), "-o", path)
-        check("screenshot saves a PNG", r.returncode == 0 and png_size(path) == size)
+        check(
+            "screenshot saves a PNG",
+            r.returncode == 0
+            and png_size(path) == size
+            and r.stdout.startswith(f'id=1 path="{path}"'),
+        )
         r = c.call("left_click", window_id=wid, coordinate=[10, 10])
         check("a CLI screenshot isn't the MCP tools' screenshot", r.get("isError"))
 
@@ -791,6 +811,41 @@ def test_cli():
         check("wait window finds an open window", r.stdout.startswith(f"id={wid} "))
         r = tessera("wait", "idle", str(wid))
         check("wait idle", r.returncode == 0)
+
+        # Input in logical coordinates, which are the screenshot's at scale 1
+        w = str(wid)
+        app_lines()
+        r = tessera("click", w, "--at", "200,85")
+        check("click", r.returncode == 0 and "APP button clicked 1" in app_lines())
+        r = tessera("pointer", w)
+        check("pointer", r.stdout.strip().startswith("x=200 y=85"))
+        tessera("click", w, "--at", "200,47")
+        tessera("type", w, "ab")
+        r = tessera("key", w, "Left", "Left")
+        tessera("insert", w, "插入")
+        check("type, key, insert", 'APP entry "插入ab"' in app_lines())
+        subprocess.run(
+            [TESSERA, "type", w], input="cd", text=True, cwd=HERE, check=False
+        )
+        check("type from stdin", 'APP entry "插入cdab"' in app_lines())
+        tessera("key", w, "ctrl+a", "ctrl+c")
+        r = tessera("clipboard", "get")
+        check("clipboard get", r.stdout == "插入cdab")
+        tessera("clipboard", "set", "pasted")
+        tessera("key", w, "ctrl+a", "ctrl+v")
+        check("clipboard set", 'APP entry "pasted"' in app_lines())
+        r = tessera("scroll", w, "down", "2", "--at", "200,200")
+        check("scroll", any(line.startswith("APP scroll") for line in app_lines()))
+        r = tessera("click", w, "--at", "200,85", "--screenshot", "999")
+        check("an unknown screenshot is an error", r.returncode == 1)
+        r = tessera("click", w, "--at", "400,85")
+        check("a position outside the window is an error", "outside" in r.stderr)
+        r = tessera("mouse-up", w)
+        check("mouse-up without mouse-down is an error", r.returncode == 1)
+        r = tessera("resize", w, "500x350")
+        check("resize", r.stdout.strip() == "size=500x350")
+        r = tessera("click", w, "--at", "10,10", "--screenshot", "1")
+        check("a screenshot before a resize is stale", "resized" in r.stderr)
 
         waiting = subprocess.Popen(
             [TESSERA, "wait", "window", "--new", "--app-id", "gtk-test-app"],
@@ -804,7 +859,8 @@ def test_cli():
         check("wait window --new waits for a new one", out.startswith(f"id={second} "))
         c.call("close_window", window_id=second)
 
-        r = c.call("close_window", window_id=wid)
+        r = tessera("close", str(wid))
+        check("close", r.stdout.strip() == "closed")
         r = tessera("wait", "closed", str(wid))
         check("wait closed", r.returncode == 0)
         r = tessera("wait", "exit", str(pid))
@@ -818,6 +874,29 @@ def test_cli():
             any(line.startswith(f"window-created id={wid} ") for line in lines)
             and f"window-closed id={wid}" in lines
             and f"app-exited pid={pid} code=0" in lines,
+        )
+
+    # At scale 2, logical positions and screenshot pixels differ
+    app_lines = app_lines_of("cli-scale.log")
+    with Client(log="cli-scale.log", args=["--scale", "2"]):
+        r = tessera("run", "./gtk-test-app")
+        w = re.search(r"window=(\d+)", r.stdout)[1]
+        r = tessera("screenshot", w, "-o", os.path.abspath("cli-scale.png"))
+        shot = re.match(r"id=(\d+) ", r.stdout)[1]
+        check(
+            "scale 2: full resolution",
+            png_size(os.path.abspath("cli-scale.png")) == [800, 600],
+        )
+        app_lines()
+        tessera("click", w, "--at", "400,170", "--screenshot", shot)
+        check(
+            "scale 2: click in screenshot pixels", "APP button clicked 1" in app_lines()
+        )
+        tessera("click", w, "--at", "200,85")
+        check("scale 2: click in logical pixels", "APP button clicked 2" in app_lines())
+        r = tessera("pointer", w, "--screenshot", shot)
+        check(
+            "scale 2: pointer in screenshot pixels", r.stdout.startswith("x=400 y=170")
         )
 
 

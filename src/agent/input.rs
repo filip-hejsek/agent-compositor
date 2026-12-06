@@ -1,9 +1,10 @@
 //! Input for agents: positions in screenshot pixels, and checks for mistakes.
 //!
-//! Pointer positions are given in the pixel space of the window's last screenshot
-//! ([`Agent::screenshot`]), and each window remembers where the pointer last was in
-//! it. The window an action addresses gets the keyboard focus and the pointer
-//! ([`Agent::point_at`]).
+//! Pointer positions ([`Position`]) are given in the pixel space of the window's
+//! last screenshot ([`Agent::screenshot`], for the MCP tools), of a screenshot kept by
+//! ID ([`Agent::keep_screenshot`], for scripts), or in logical coordinates. Each
+//! window remembers where the pointer last was in it. The window an action addresses
+//! gets the keyboard focus and the pointer ([`Agent::point_at`]).
 //!
 //! While a mouse button is pressed, the pointer stays in its window: Smithay's implicit
 //! grab keeps sending motion to the surface where the button went down, in the
@@ -19,8 +20,20 @@ use smithay::{
     utils::{Logical, Physical, Point, Scale, Size},
 };
 
-use super::Agent;
+use super::{Agent, ScreenshotId};
 use crate::{InputDevice, MouseButton, WindowId};
+
+/// A position in a window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Position {
+    /// In the pixel space of the window's latest screenshot ([`Agent::screenshot`]).
+    Latest(Point<f64, Physical>),
+    /// In the pixel space of a screenshot kept with [`Agent::keep_screenshot`].
+    Screenshot(ScreenshotId, Point<f64, Physical>),
+    /// In logical coordinates relative to the window geometry's top-left corner, as
+    /// the core takes them.
+    Logical(Point<f64, Logical>),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputError {
@@ -35,6 +48,19 @@ pub enum InputError {
     Resized,
     /// The position is outside the last screenshot.
     OutOfBounds {
+        width: u32,
+        height: u32,
+    },
+    /// No screenshot was kept with this ID, or its window has closed.
+    NoSuchScreenshot(ScreenshotId),
+    /// The screenshot is of another window.
+    OtherWindow {
+        screenshot: ScreenshotId,
+        window: WindowId,
+    },
+    /// A logical position is outside the window and its popups, of this logical
+    /// size; zero if the window hasn't drawn yet.
+    OutsideWindow {
         width: u32,
         height: u32,
     },
@@ -76,6 +102,20 @@ impl fmt::Display for InputError {
             Self::OutOfBounds { width, height } => write!(
                 f,
                 "position is outside the window's last screenshot ({width}×{height})"
+            ),
+            Self::NoSuchScreenshot(id) => write!(
+                f,
+                "no screenshot with ID {id} (screenshots of closed windows are forgotten)"
+            ),
+            Self::OtherWindow { screenshot, window } => {
+                write!(f, "screenshot {screenshot} is of window {window}")
+            }
+            Self::OutsideWindow { width: 0, .. } => {
+                write!(f, "the window hasn't drawn yet")
+            }
+            Self::OutsideWindow { width, height } => write!(
+                f,
+                "position is outside the window ({width}×{height} logical pixels)"
             ),
             Self::NoPointer => write!(
                 f,
@@ -200,10 +240,25 @@ impl Agent {
         image_size: Size<i32, Physical>,
         logical_size: Size<f64, Logical>,
     ) {
-        let Some(window) = self.tessera.window(id) else {
+        let Some(frame) = self.screenshot_frame_for(id, image_size, logical_size) else {
             return;
         };
-        let frame = ScreenshotFrame {
+        // Windows that are gone don't need their state any more
+        let tessera = &self.tessera;
+        self.windows.retain(|&id, _| tessera.window(id).is_some());
+        self.windows.entry(id).or_default().screenshot = Some(frame);
+    }
+
+    /// What coordinates in a screenshot of a window refer to: an image of
+    /// `image_size` showing `logical_size` of the window.
+    pub(super) fn screenshot_frame_for(
+        &self,
+        id: WindowId,
+        image_size: Size<i32, Physical>,
+        logical_size: Size<f64, Logical>,
+    ) -> Option<ScreenshotFrame> {
+        let window = self.tessera.window(id)?;
+        Some(ScreenshotFrame {
             image_size,
             geometry_size: window.geometry().size,
             output_scale: self.output_scale(),
@@ -211,11 +266,7 @@ impl Agent {
                 x: image_size.w as f64 / logical_size.w,
                 y: image_size.h as f64 / logical_size.h,
             },
-        };
-        // Windows that are gone don't need their state any more
-        let tessera = &self.tessera;
-        self.windows.retain(|&id, _| tessera.window(id).is_some());
-        self.windows.entry(id).or_default().screenshot = Some(frame);
+        })
     }
 
     /// Releases the mouse buttons pressed in the pointer's window if it was destroyed,
@@ -270,11 +321,7 @@ impl Agent {
 
     /// Gives a window keyboard focus and puts the pointer in it: at `position` (as for
     /// [`Agent::pointer_move`]), or back where it last was in the window.
-    pub fn point_at(
-        &mut self,
-        id: WindowId,
-        position: Option<Point<f64, Physical>>,
-    ) -> Result<(), InputError> {
+    pub fn point_at(&mut self, id: WindowId, position: Option<Position>) -> Result<(), InputError> {
         self.focus_window(id)?;
         match position {
             Some(position) => self.pointer_move(id, position),
@@ -282,42 +329,53 @@ impl Agent {
         }
     }
 
-    /// Moves the pointer to a position in a window, in the pixel space of the window's
-    /// last screenshot.
+    /// Moves the pointer to a position in a window.
     ///
     /// Fails while a mouse button is pressed in another window.
-    pub fn pointer_move(
-        &mut self,
-        id: WindowId,
-        position: Point<f64, Physical>,
-    ) -> Result<(), InputError> {
+    pub fn pointer_move(&mut self, id: WindowId, position: Position) -> Result<(), InputError> {
         self.check_window(id)?;
         self.release_buttons_of_closed_window();
         self.seat
             .check_pointer(id, self.tessera.pressed_buttons())?;
-        let frame = self.checked_frame(id, position)?;
-        self.move_pointer(id, position.to_logical(frame.scale))
+        let position = self.logical_position(id, position)?;
+        self.move_pointer(id, position)
     }
 
     /// Checks a position as [`Agent::pointer_move`] would, without moving anything:
-    /// the window exists, and the position is inside its last screenshot, which is
-    /// still valid.
-    pub fn check_position(
-        &self,
-        id: WindowId,
-        position: Point<f64, Physical>,
-    ) -> Result<(), InputError> {
-        self.check_window(id)?;
-        self.checked_frame(id, position).map(|_| ())
+    /// the window exists, and the position is inside the screenshot it refers to,
+    /// which is still valid, or inside the window.
+    pub fn check_position(&self, id: WindowId, position: Position) -> Result<(), InputError> {
+        self.logical_position(id, position).map(|_| ())
     }
 
-    /// The window's last screenshot, if it is still valid and contains `position`.
-    fn checked_frame(
+    /// A position in a window as a logical one, if it is valid (as for
+    /// [`Agent::check_position`]).
+    pub fn logical_position(
         &self,
         id: WindowId,
-        position: Point<f64, Physical>,
-    ) -> Result<ScreenshotFrame, InputError> {
-        let frame = self.screenshot_frame(id)?;
+        position: Position,
+    ) -> Result<Point<f64, Logical>, InputError> {
+        self.check_window(id)?;
+        let (frame, position) = match position {
+            Position::Latest(position) => (self.screenshot_frame(id)?, position),
+            Position::Screenshot(shot, position) => (self.kept_frame(id, shot)?, position),
+            Position::Logical(position) => {
+                let size = (self.tessera.screenshot_size(id)).map_or_else(Size::default, |size| {
+                    size.to_f64().to_logical(self.output_scale())
+                });
+                if position.x < 0.0
+                    || position.y < 0.0
+                    || position.x >= size.w
+                    || position.y >= size.h
+                {
+                    return Err(InputError::OutsideWindow {
+                        width: size.w.ceil() as u32,
+                        height: size.h.ceil() as u32,
+                    });
+                }
+                return Ok(position);
+            }
+        };
         let size = frame.image_size.to_f64();
         if position.x < 0.0 || position.y < 0.0 || position.x >= size.w || position.y >= size.h {
             return Err(InputError::OutOfBounds {
@@ -325,21 +383,46 @@ impl Agent {
                 height: frame.image_size.h as u32,
             });
         }
-        Ok(frame)
+        Ok(position.to_logical(frame.scale))
     }
 
     /// The window's last screenshot, if coordinates in it are still valid: the window
     /// exists and hasn't changed size or scale since.
     pub(super) fn screenshot_frame(&self, id: WindowId) -> Result<ScreenshotFrame, InputError> {
-        let window = self
-            .tessera
-            .window(id)
-            .ok_or(InputError::NoSuchWindow(id))?;
         let frame = self
             .windows
             .get(&id)
             .and_then(|input| input.screenshot)
             .ok_or(InputError::NoScreenshot)?;
+        self.check_frame(id, frame)
+    }
+
+    /// A kept screenshot of a window, if coordinates in it are still valid.
+    pub(super) fn kept_frame(
+        &self,
+        id: WindowId,
+        shot: ScreenshotId,
+    ) -> Result<ScreenshotFrame, InputError> {
+        let &(window, frame) = (self.kept.get(&shot)).ok_or(InputError::NoSuchScreenshot(shot))?;
+        if window != id {
+            return Err(InputError::OtherWindow {
+                screenshot: shot,
+                window,
+            });
+        }
+        self.check_frame(id, frame)
+    }
+
+    /// The frame, if the window exists and hasn't changed size or scale since.
+    fn check_frame(
+        &self,
+        id: WindowId,
+        frame: ScreenshotFrame,
+    ) -> Result<ScreenshotFrame, InputError> {
+        let window = self
+            .tessera
+            .window(id)
+            .ok_or(InputError::NoSuchWindow(id))?;
         if window.geometry().size != frame.geometry_size
             || self.output_scale() != frame.output_scale
         {
@@ -379,18 +462,31 @@ impl Agent {
     }
 
     /// The pointer's last position in a window, in the pixel space of the window's
-    /// last screenshot.
+    /// last screenshot (or at the output's scale, if it has none).
     pub fn pointer_position(&self, id: WindowId) -> Result<Point<f64, Physical>, InputError> {
-        self.check_window(id)?;
-        let input = self.windows.get(&id);
-        let position = input
-            .and_then(|input| input.pointer)
-            .ok_or(InputError::NoPointer)?;
-        // The pointer is only moved in screenshot coordinates, so there is a screenshot
-        let scale = input
+        let position = self.pointer_logical(id)?;
+        let scale = (self.windows.get(&id))
             .and_then(|input| input.screenshot)
             .map_or_else(|| self.output_scale().into(), |frame| frame.scale);
         Ok(position.to_physical(scale))
+    }
+
+    /// The pointer's last position in a window, in logical coordinates.
+    pub fn pointer_logical(&self, id: WindowId) -> Result<Point<f64, Logical>, InputError> {
+        self.check_window(id)?;
+        (self.windows.get(&id))
+            .and_then(|input| input.pointer)
+            .ok_or(InputError::NoPointer)
+    }
+
+    /// A logical position in a window, in the pixel space of a kept screenshot of it.
+    pub fn to_screenshot(
+        &self,
+        id: WindowId,
+        shot: ScreenshotId,
+        position: Point<f64, Logical>,
+    ) -> Result<Point<f64, Physical>, InputError> {
+        Ok(position.to_physical(self.kept_frame(id, shot)?.scale))
     }
 
     /// Presses or releases a mouse button, wherever the pointer is.

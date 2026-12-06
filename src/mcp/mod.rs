@@ -80,8 +80,8 @@ that opened or closed and apps that exited since the previous result.";
 const CLI_INSTRUCTIONS: [&str; 2] = [
     "\n\nThe command-line tool ",
     " works on the same windows from a shell, for scripts: start an app you just \
-     built, wait for windows, save screenshots to files, follow events. Run it with \
-     help to see its commands.",
+     built, send input, wait for windows, save screenshots to files, follow events. \
+     Run it with help to see its commands.",
 ];
 
 /// The most windows `preview_windows` shows images of in one call, to keep the

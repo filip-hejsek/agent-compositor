@@ -1,9 +1,10 @@
 //! The input actions, shared by the standalone input tools and `run_actions`.
 //!
 //! Each action is parsed into an [`Action`], which can be checked without changing
-//! anything ([`Action::validate`], for batches) and performed ([`Server::perform`]).
+//! anything ([`Action::validate`], for batches) and performed ([`Server::perform`]),
+//! as the driver's [`Input`] (shared with the control socket), except `wait`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rmcp::{
     ErrorData as McpError,
@@ -13,34 +14,25 @@ use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use smithay::{
-    backend::input::{Axis, ButtonState, KeyState},
-    input::keyboard::Keycode,
-    utils::{Physical, Point},
+    backend::input::{Axis, ButtonState},
+    utils::Point,
 };
 
 use super::{Server, tool_error};
 use crate::{
     MouseButton, WindowId,
-    agent::{Agent, InputError},
+    agent::{Agent, Position},
+    driver::{Input, Outcome},
 };
 
-/// How long insert_text waits for the focused text field to enable text input, and
-/// how often it checks.
-const TEXT_INPUT_WAIT: Duration = Duration::from_millis(500);
-const TEXT_INPUT_POLL: Duration = Duration::from_millis(20);
-
-/// Steps of the pointer between the ends of a drag, and the time between them.
+/// Steps of the pointer between the ends of a drag.
 const DRAG_STEPS: u32 = 10;
-const DRAG_STEP_DELAY: Duration = Duration::from_millis(10);
 
 /// The longest `hold_key` and `wait`, in seconds, as in the computer use tool.
 const MAX_DURATION: f64 = 300.0;
 
 /// The most actions in one `run_actions` call.
 pub(super) const MAX_BATCH: usize = 20;
-
-/// The result of an action: an error message the agent can act on, or success.
-pub(super) type Outcome = Result<(), String>;
 
 pub(super) type Coordinate = [u32; 2];
 
@@ -335,43 +327,80 @@ impl Action {
     }
 
     /// Checks everything that can be checked before anything runs, without changing
-    /// anything: parameters, that the window exists, key names, text, and coordinates
-    /// against the window's last screenshot. Failures that depend on earlier actions,
-    /// such as a held mouse button, show only when the action runs.
+    /// anything ([`Input::validate`]).
     fn validate(&self, state: &mut Agent) -> Outcome {
         self.check_params()?;
-        let Some(id) = self.window() else {
-            return Ok(());
-        };
-        let check = |state: &mut Agent| -> Result<(), InputError> {
-            if state.tessera().window(id).is_none() {
-                return Err(InputError::NoSuchWindow(id));
+        match self.input() {
+            Some(input) => input.validate(state).map_err(|err| err.to_string()),
+            None => Ok(()),
+        }
+    }
+
+    /// The action as the driver's input, or `None` for `wait`.
+    fn input(&self) -> Option<Input> {
+        let at = |coordinate: Option<Coordinate>| coordinate.map(position);
+        Some(match self {
+            Self::Click(params, button, count) => Input::Click {
+                window: WindowId(params.window_id),
+                at: at(params.coordinate),
+                button: *button,
+                count: *count,
+                modifiers: params.text.clone(),
+            },
+            Self::Drag(params) => Input::Drag {
+                window: WindowId(params.window_id),
+                from: position(params.start_coordinate),
+                to: position(params.coordinate),
+                button: MouseButton::Left,
+                steps: DRAG_STEPS,
+                modifiers: params.text.clone(),
+            },
+            Self::MouseMove(params) => Input::Move {
+                window: WindowId(params.window_id),
+                to: position(params.coordinate),
+            },
+            Self::MouseButton(params, state) => Input::Button {
+                window: WindowId(params.window_id),
+                at: None,
+                button: MouseButton::Left,
+                state: *state,
+            },
+            Self::Scroll(params) => {
+                let (axis, sign) = match params.scroll_direction {
+                    ScrollDirection::Up => (Axis::Vertical, -1),
+                    ScrollDirection::Down => (Axis::Vertical, 1),
+                    ScrollDirection::Left => (Axis::Horizontal, -1),
+                    ScrollDirection::Right => (Axis::Horizontal, 1),
+                };
+                Input::Scroll {
+                    window: WindowId(params.window_id),
+                    at: at(params.coordinate),
+                    axis,
+                    steps: sign * params.scroll_amount as i32,
+                    modifiers: params.text.clone(),
+                }
             }
-            match self {
-                Self::Click(params, ..) => {
-                    parse_modifiers(state, &params.text)?;
-                    check_coordinate(state, id, params.coordinate)
-                }
-                Self::Drag(params) => {
-                    parse_modifiers(state, &params.text)?;
-                    check_coordinate(state, id, Some(params.start_coordinate))?;
-                    check_coordinate(state, id, Some(params.coordinate))
-                }
-                Self::MouseMove(params) => check_coordinate(state, id, Some(params.coordinate)),
-                Self::Scroll(params) => {
-                    parse_modifiers(state, &params.text)?;
-                    check_coordinate(state, id, params.coordinate)
-                }
-                Self::Type(params) => Ok(crate::check_text(&params.text)?),
-                Self::Key(KeyParams { text, .. }) | Self::HoldKey(HoldKeyParams { text, .. }) => {
-                    parse_key_combo(state, text).map(|_| ())
-                }
-                // Whether a text field takes the text shows only once the window has
-                // focus
-                Self::MouseButton(..) | Self::InsertText(_) | Self::Wait(_) => Ok(()),
-            }
-        };
-        check(state).map_err(|err| err.to_string())
+            Self::Type(params) => Input::Type {
+                window: WindowId(params.window_id),
+                text: params.text.clone(),
+            },
+            Self::InsertText(params) => Input::InsertText {
+                window: WindowId(params.window_id),
+                text: params.text.clone(),
+            },
+            Self::Key(params) => Input::Key {
+                window: WindowId(params.window_id),
+                combos: vec![params.text.clone()],
+                repeat: params.repeat.unwrap_or(1),
+            },
+            Self::HoldKey(params) => Input::HoldKey {
+                window: WindowId(params.window_id),
+                combo: params.text.clone(),
+                // Checked by check_params
+                duration: checked_duration(params.duration).unwrap_or_default(),
+            },
+            Self::Wait(_) => return None,
+        })
     }
 }
 
@@ -411,230 +440,17 @@ impl Server {
         if let Err(message) = action.check_params() {
             return Ok(Err(message));
         }
-        match action {
-            Action::Click(params, button, count) => self.click(params, button, count).await,
-            Action::Drag(params) => self.drag(params).await,
-            Action::MouseMove(params) => {
-                let id = WindowId(params.window_id);
-                self.input(id, move |state| {
-                    state.point_at(id, Some(to_point(params.coordinate)))
-                })
-                .await
-            }
-            Action::MouseButton(params, button_state) => {
-                let id = WindowId(params.window_id);
-                self.input(id, move |state| {
-                    state.point_at(id, None)?;
-                    state.pointer_button(MouseButton::Left, button_state)
-                })
-                .await
-            }
-            Action::Scroll(params) => self.scroll_wheel(params).await,
-            Action::Type(params) => {
-                let id = WindowId(params.window_id);
-                self.input(id, move |state| {
-                    state.focus_window(id)?;
-                    Ok(state.tessera_mut().type_text(&params.text)?)
-                })
-                .await
-            }
-            Action::InsertText(params) => self.commit_text_input(params).await,
-            Action::Key(params) => {
-                let id = WindowId(params.window_id);
-                let repeat = params.repeat.unwrap_or(1);
-                self.input(id, move |state| {
-                    let keys = parse_key_combo(state, &params.text)?;
-                    state.focus_window(id)?;
-                    for _ in 0..repeat {
-                        press_keys(state, &keys)?;
-                        release_keys(state, &keys);
-                    }
-                    Ok(())
-                })
-                .await
-            }
-            Action::HoldKey(params) => self.hold_key_for(params).await,
-            Action::Wait(params) => {
-                if let Ok(duration) = checked_duration(params.duration) {
+        match action.input() {
+            Some(input) => Ok(self.driver.perform(input, true).await?),
+            None => {
+                if let Action::Wait(params) = action
+                    && let Ok(duration) = checked_duration(params.duration)
+                {
                     tokio::time::sleep(duration).await;
                 }
                 Ok(Ok(()))
             }
         }
-    }
-
-    /// Runs input for a window on the compositor thread, then waits for the window to
-    /// settle if the input succeeded.
-    async fn input(
-        &self,
-        id: WindowId,
-        f: impl FnOnce(&mut Agent) -> Result<(), InputError> + Send + 'static,
-    ) -> Result<Outcome, McpError> {
-        let (result, commits) = self
-            .run(move |state| (f(state), state.tessera().commits(id)))
-            .await?;
-        if result.is_ok() {
-            self.settle(id, commits).await?;
-        }
-        Ok(result.map_err(|err| err.to_string()))
-    }
-
-    /// Focuses the window, waits for its focused text field to enable text input, if
-    /// it has one, and commits the text through the input method.
-    async fn commit_text_input(&self, params: InsertTextParams) -> Result<Outcome, McpError> {
-        let id = WindowId(params.window_id);
-        let focused = self.run(move |state| state.focus_window(id)).await?;
-        if let Err(err) = focused {
-            return Ok(Err(err.to_string()));
-        }
-        // A client enables text input in response to getting focus
-        let deadline = Instant::now() + TEXT_INPUT_WAIT;
-        while Instant::now() < deadline {
-            let active = self
-                .run(move |state| state.text_input_window() == Some(id))
-                .await?;
-            if active {
-                break;
-            }
-            tokio::time::sleep(TEXT_INPUT_POLL).await;
-        }
-        self.input(id, move |state| state.insert_text(id, &params.text))
-            .await
-    }
-
-    async fn click(
-        &self,
-        params: ClickParams,
-        button: MouseButton,
-        count: u32,
-    ) -> Result<Outcome, McpError> {
-        let id = WindowId(params.window_id);
-        self.input(id, move |state| {
-            let modifiers = parse_modifiers(state, &params.text)?;
-            state.point_at(id, params.coordinate.map(to_point))?;
-            press_keys(state, &modifiers)?;
-            let mut result = Ok(());
-            for _ in 0..count {
-                result = state
-                    .pointer_button(button, ButtonState::Pressed)
-                    .and_then(|()| state.pointer_button(button, ButtonState::Released));
-                if result.is_err() {
-                    break;
-                }
-            }
-            release_keys(state, &modifiers);
-            result
-        })
-        .await
-    }
-
-    async fn drag(&self, params: DragParams) -> Result<Outcome, McpError> {
-        let id = WindowId(params.window_id);
-        let start = to_point(params.start_coordinate);
-        let end = to_point(params.coordinate);
-        let pressed = self
-            .run(move |state| {
-                let modifiers = parse_modifiers(state, &params.text)?;
-                state.focus_window(id)?;
-                state.pointer_move(id, start)?;
-                press_keys(state, &modifiers)?;
-                if let Err(err) = state.pointer_button(MouseButton::Left, ButtonState::Pressed) {
-                    release_keys(state, &modifiers);
-                    return Err(err);
-                }
-                Ok(modifiers)
-            })
-            .await?;
-        let modifiers = match pressed {
-            Ok(modifiers) => modifiers,
-            Err(err) => return Ok(Err(err.to_string())),
-        };
-
-        // Move in steps, with time in between, so the app sees a drag (and has time to
-        // start drag and drop) rather than a jump
-        let mut result = Ok(());
-        for step in 1..=DRAG_STEPS {
-            tokio::time::sleep(DRAG_STEP_DELAY).await;
-            let t = f64::from(step) / f64::from(DRAG_STEPS);
-            let position = Point::from((
-                start.x + (end.x - start.x) * t,
-                start.y + (end.y - start.y) * t,
-            ));
-            result = self
-                .run(move |state| state.pointer_move(id, position))
-                .await?;
-            if result.is_err() {
-                break;
-            }
-        }
-
-        let commits = self
-            .run(move |state| {
-                // Fails only if the window closed, which released the button
-                let _ = state.pointer_button(MouseButton::Left, ButtonState::Released);
-                release_keys(state, &modifiers);
-                state.tessera().commits(id)
-            })
-            .await?;
-        if result.is_ok() {
-            self.settle(id, commits).await?;
-        }
-        Ok(result.map_err(|err| err.to_string()))
-    }
-
-    async fn scroll_wheel(&self, params: ScrollParams) -> Result<Outcome, McpError> {
-        let id = WindowId(params.window_id);
-        let (axis, sign) = match params.scroll_direction {
-            ScrollDirection::Up => (Axis::Vertical, -1),
-            ScrollDirection::Down => (Axis::Vertical, 1),
-            ScrollDirection::Left => (Axis::Horizontal, -1),
-            ScrollDirection::Right => (Axis::Horizontal, 1),
-        };
-        let steps = sign * params.scroll_amount as i32;
-        self.input(id, move |state| {
-            let modifiers = parse_modifiers(state, &params.text)?;
-            state.point_at(id, params.coordinate.map(to_point))?;
-            press_keys(state, &modifiers)?;
-            let result = state.tessera_mut().pointer_scroll(axis, steps);
-            release_keys(state, &modifiers);
-            Ok(result?)
-        })
-        .await
-    }
-
-    async fn hold_key_for(&self, params: HoldKeyParams) -> Result<Outcome, McpError> {
-        let id = WindowId(params.window_id);
-        let duration = match checked_duration(params.duration) {
-            Ok(duration) => duration,
-            Err(message) => return Ok(Err(message)),
-        };
-        let held = self
-            .run(move |state| {
-                let keys = parse_key_combo(state, &params.text)?;
-                state.hold_keys(id, &keys)?;
-                Ok::<_, InputError>(keys)
-            })
-            .await?;
-        let keys = match held {
-            Ok(keys) => keys,
-            Err(err) => return Ok(Err(err.to_string())),
-        };
-        // In a task of its own, so the keys are released even if this call is
-        // cancelled
-        let server = self.clone();
-        let commits = tokio::spawn(async move {
-            tokio::time::sleep(duration).await;
-            server
-                .run(move |state| {
-                    state.release_held_keys(&keys);
-                    state.tessera().commits(id)
-                })
-                .await
-        })
-        .await
-        .map_err(|err| McpError::internal_error(err.to_string(), None))??;
-        self.settle(id, commits).await?;
-        Ok(Ok(()))
     }
 
     /// Runs a batch of actions in order, stopping at the first failure, and returns a
@@ -751,48 +567,9 @@ fn checked_duration(seconds: f64) -> Result<Duration, String> {
     }
 }
 
-fn to_point([x, y]: Coordinate) -> Point<f64, Physical> {
-    Point::from((f64::from(x), f64::from(y)))
-}
-
-fn check_coordinate(
-    state: &Agent,
-    id: WindowId,
-    coordinate: Option<Coordinate>,
-) -> Result<(), InputError> {
-    match coordinate {
-        Some(coordinate) => state.check_position(id, to_point(coordinate)),
-        None => Ok(()),
-    }
-}
-
-/// The modifier keys to hold for an action, from its optional `text`.
-fn parse_modifiers(state: &mut Agent, text: &Option<String>) -> Result<Vec<Keycode>, InputError> {
-    state.parse_keys(text.as_deref().unwrap_or_default())
-}
-
-/// The keys of a key or combination that must not be empty.
-fn parse_key_combo(state: &mut Agent, text: &str) -> Result<Vec<Keycode>, InputError> {
-    let keys = state.parse_keys(text)?;
-    if keys.is_empty() {
-        return Err(InputError::UnknownKey(text.into()));
-    }
-    Ok(keys)
-}
-
-fn press_keys(state: &mut Agent, keys: &[Keycode]) -> Result<(), InputError> {
-    for &key in keys {
-        state.tessera_mut().key(key, KeyState::Pressed)?;
-    }
-    Ok(())
-}
-
-/// Releases keys pressed with [`press_keys`]. Without a keyboard, its keys were
-/// released when it was unplugged.
-fn release_keys(state: &mut Agent, keys: &[Keycode]) {
-    for &key in keys.iter().rev() {
-        let _ = state.tessera_mut().key(key, KeyState::Released);
-    }
+/// A coordinate in the window's latest screenshot.
+fn position([x, y]: Coordinate) -> Position {
+    Position::Latest(Point::from((f64::from(x), f64::from(y))))
 }
 
 #[cfg(test)]

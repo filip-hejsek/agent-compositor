@@ -18,6 +18,10 @@ use tokio::sync::oneshot;
 
 use crate::{Commits, Event, Tessera, WindowId, agent::Agent, control, mcp};
 
+mod input;
+
+pub(crate) use input::{Input, Outcome};
+
 /// After an input action, tools wait for the window to settle: until it has redrawn
 /// and then been idle for `SETTLE_IDLE`, or it hasn't redrawn within
 /// `SETTLE_FIRST_COMMIT` (the action changed nothing visible, or opened another

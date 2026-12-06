@@ -121,7 +121,9 @@ from a shell, on the same windows, and suits scripts:
 
 ```sh
 cargo build && tessera run target/debug/myapp   # pid=4242 window=3 app_id=...
-tessera screenshot 3 -o /tmp/start.png
+tessera click 3 --at 120,40 && tessera type 3 "hello" && tessera key 3 Return
+tessera screenshot 3 -o /tmp/after.png          # id=1 path="/tmp/after.png" size=...
+tessera click 3 --at 240,80 --screenshot 1      # in that screenshot's pixels
 tessera events --window 3          # one line per event, until interrupted
 tessera --json windows | jq '.[].title'
 ```
@@ -130,12 +132,23 @@ tessera --json windows | jq '.[].title'
 | --- | --- |
 | `windows`, `clients` | List the open windows or the clients, one per line. |
 | `run PROGRAM [ARGS]...` | Starts a program in the current directory (`-e NAME=VALUE` adds variables) and waits for its first window to draw and settle; fails if none does within `--timeout` seconds (default 5). `--no-wait` returns at once. |
-| `screenshot WINDOW -o FILE` | Saves a PNG of the window at full resolution, or scaled down to the MCP screenshot limits with `--fit`. It doesn't change which screenshot the MCP tools' coordinates refer to. |
+| `screenshot WINDOW -o FILE` | Saves a PNG of the window at full resolution, or scaled down to the MCP screenshot limits with `--fit`, and prints its ID for `--screenshot`. It doesn't change which screenshot the MCP tools' coordinates refer to. |
+| `click`, `move`, `drag`, `mouse-down`, `mouse-up`, `scroll WINDOW DIRECTION [CLICKS]` | Pointer input at `--at X,Y` (`--from`, `--to` for `drag`), or where the pointer last was in the window. `--button`, `--count`, `--mods ctrl+shift`. |
+| `type`, `insert WINDOW [TEXT]` | Types text as key presses, or inserts it through the input method; text from stdin if omitted. |
+| `key WINDOW KEYS...`, `hold-key WINDOW KEYS SECONDS` | Presses keys or combinations in turn (`ctrl+a Delete`), or holds one down. |
+| `focus`, `close`, `resize WINDOW WxH` | Give a window keyboard focus, ask it to close (prints `closed` or `open`), or ask for a size in logical pixels. |
+| `pointer WINDOW` | Prints where the pointer last was in the window, and the cursor the app chose. |
+| `clipboard get`, `clipboard set [TEXT]` | Read or set the clipboard (`--primary` for the primary selection). |
 | `events` | Prints window and app events as they happen (`--window ID` to filter, `--timeout` to stop). |
 | `wait window` | Waits for a window matching `--app-id`, `--title` (a substring), `--pid` or `--parent` to draw and settle, and prints it; `--new` ignores windows already open. |
 | `wait idle WINDOW`, `wait closed WINDOW`, `wait exit PID` | Wait until a window hasn't drawn for 200 ms, is closed, or an app started in the compositor exits. |
 | `instances` | Lists the running compositors and which one `tessera` uses. |
 
+Positions are logical pixels from the window's top-left corner (the same as
+screenshot pixels at scale 1 and without `--fit`), or pixels of a screenshot named
+with `--screenshot ID`; they are never taken from the latest screenshot implicitly,
+so a screenshot added to a script doesn't change what its positions mean. Input
+commands wait for the window to settle, like the MCP tools, unless `--no-wait`.
 Results are text lines of `key=value`, or JSON with `--json`; errors go to stderr
 with exit status 1. Waits give up after `--timeout` seconds (default 10).
 `tessera help <command>` has the details.
