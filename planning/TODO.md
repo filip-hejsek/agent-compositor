@@ -24,48 +24,20 @@ the agent layer. Next candidates:
 
 ## Control CLI
 
-Agreed design (not built) for giving agents the core's testing features (devices,
-touch, scroll sources, decoration mode, text input and preedit, commit reports,
-recording) without more MCP tools: each tool costs tokens in every request, and tool
-calls can't be scripted (build, then test, in one shell command).
+The `tessera` CLI and its socket are built (see DECISIONS.md), with `windows`,
+`clients`, `run`, `screenshot`, `events` and `wait`. Next:
 
-- The compositor listens on a control socket,
-  `$XDG_RUNTIME_DIR/agent-compositor/<pid>.sock` (mode 0600), speaking JSON lines
-  (`{cmd, args}` in, `{ok, result | error}` out). Commands go through one
-  dispatcher: a serde params struct, a handler run on the compositor thread over
-  the job channel, and a description for `help`. A `tessera` CLI (the same binary,
-  `agent-compositor ctl`) is a thin client, run from the agent's shell; a Python
-  client for `testing/` is easy too.
-- The CLI covers everything, the basics too (`run`, `screenshot -o FILE`, input),
-  so a script needs no MCP. Window IDs are shared with the MCP tools, which stay
-  the curated set; `INSTRUCTIONS` gets one sentence pointing at `tessera help` (a
-  line per command; `help <cmd>` for details), so unused commands cost nothing.
-- Made for scripts: errors exit non-zero with the message on stderr; short text
-  output, `--json` for `jq`; acting commands settle like the MCP tools
-  (`--no-wait`); `wait window|idle|exit` for synchronisation; `events --follow`;
-  images and recordings (a PNG per frame plus a JSON line with its damage and
-  time) are written to files.
-- Coordinates are logical unless they name a screenshot (`--screenshot ID`, the ID
-  printed by `screenshot`), never the window's latest screenshot implicitly: a
-  screenshot added to a script for debugging would change what later coordinates
-  mean. Needs the agent layer to keep screenshot frames by ID.
-- Finding the instance: `$TESSERA_SOCKET` (set for started apps), else the instance
-  whose parent (the MCP host) is an ancestor of the CLI (Claude Code is the parent
-  of both its shells and its MCP servers), else the only one; otherwise an error
-  listing them. A shell sandboxed apart from the MCP server, unable to reach the
-  socket, is unsupported: the server runs arbitrary programs anyway.
-- clap, now that there are about 20 subcommands.
-- Order: socket, discovery, dispatcher, `help`, `windows`, `run`, `screenshot`,
-  `events`, `wait`; then the core's testing features.
+- Window and input commands (close, resize, click, key, type, ...). Coordinates are
+  logical unless they name a screenshot (`--screenshot ID`, the ID printed by
+  `screenshot`), never the window's latest screenshot implicitly. Needs the agent
+  layer to keep screenshot frames by ID.
+- The core's testing features: devices, touch, scroll sources, decoration mode,
+  text input and preedit, commit reports (in `events`), recording (a PNG per frame
+  plus a JSON line with its damage and time).
+- App output: `run` could write the app's stdout and stderr to a file; today they
+  go to the compositor's log, which the agent can't see.
 - Later: a single `tessera` MCP tool (a command line in, text out) on the same
-  dispatcher, for hosts without a shell.
-- Rejected: more MCP tools, or tool profiles (tokens, not scriptable); an embedded
-  scripting language such as Rhai or Lua (one more language, and it can't run the
-  build); MCP over the socket with the CLI as an MCP client (small clients get much
-  harder than with JSON lines).
-
-Related:
-
+  requests, for hosts without a shell.
 - Standalone mode (`agent-compositor serve`): the control socket without MCP, for
   scripts and CI. Would replace `examples/stdin.rs`.
 - The manual clock for agents: `FrameClock::Manual` is chosen at startup today.

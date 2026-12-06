@@ -105,13 +105,46 @@ App exited: pid=4242 code=1
 ```
 
 `XDG_RUNTIME_DIR` must be set, because the Wayland socket is created there.
-Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it and an
-xdg-activation token, which tells their windows apart from other apps'. Their stdin
+Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it,
+`TESSERA_SOCKET` (see below) and an xdg-activation token, which tells their windows apart from other apps'. Their stdin
 is `/dev/null` and their stdout goes to the compositor's stderr. When the compositor
 exits, they and every process they started (even detached ones) get `SIGTERM`, and
 `SIGKILL` two seconds later.
 
 Logs go to stderr. Set `RUST_LOG` (for example `RUST_LOG=debug`) to control them.
+
+### Command line (`tessera`)
+
+The MCP tools are kept few, since each costs tokens in every request. The `tessera`
+command, built next to `agent-compositor`, controls the same running compositor
+from a shell, on the same windows, and suits scripts:
+
+```sh
+cargo build && tessera run target/debug/myapp   # pid=4242 window=3 app_id=...
+tessera screenshot 3 -o /tmp/start.png
+tessera events --window 3          # one line per event, until interrupted
+tessera --json windows | jq '.[].title'
+```
+
+| Command | Effect |
+| --- | --- |
+| `windows`, `clients` | List the open windows or the clients, one per line. |
+| `run PROGRAM [ARGS]...` | Starts a program in the current directory (`-e NAME=VALUE` adds variables) and waits for its first window to draw and settle; fails if none does within `--timeout` seconds (default 5). `--no-wait` returns at once. |
+| `screenshot WINDOW -o FILE` | Saves a PNG of the window at full resolution, or scaled down to the MCP screenshot limits with `--fit`. It doesn't change which screenshot the MCP tools' coordinates refer to. |
+| `events` | Prints window and app events as they happen (`--window ID` to filter, `--timeout` to stop). |
+| `wait window` | Waits for a window matching `--app-id`, `--title` (a substring), `--pid` or `--parent` to draw and settle, and prints it; `--new` ignores windows already open. |
+| `wait idle WINDOW`, `wait closed WINDOW`, `wait exit PID` | Wait until a window hasn't drawn for 200 ms, is closed, or an app started in the compositor exits. |
+| `instances` | Lists the running compositors and which one `tessera` uses. |
+
+Results are text lines of `key=value`, or JSON with `--json`; errors go to stderr
+with exit status 1. Waits give up after `--timeout` seconds (default 10).
+`tessera help <command>` has the details.
+
+`tessera` finds the compositor by itself: the one in `TESSERA_SOCKET` (set for apps
+started in it), else the one started by the same MCP host as the shell, else the
+only one running; `--socket` picks one. Each compositor listens on
+`$XDG_RUNTIME_DIR/agent-compositor/<pid>.sock`, one JSON request per connection
+(see `control::protocol`), so other clients are easy to write.
 
 ### Library
 
@@ -127,9 +160,9 @@ The compositor is a library, in three layers:
 - `agent::Agent` owns a `Tessera` and adds what an agent looking at screenshots
   needs: images scaled down to the limits, positions in screenshot pixels, and
   errors for input mistakes such as releasing a button that isn't pressed.
-- `agent_compositor::mcp::run_stdio(config, image_limits)` runs the MCP server on
-  an `Agent`. The server runs on a tokio runtime on a second thread and sends work to
-  the compositor over a channel.
+- `agent_compositor::mcp::run_stdio(config, image_limits)` runs the MCP server and
+  the control socket on an `Agent`. They run on a tokio runtime on a second thread
+  and send work to the compositor over a channel.
 
 `examples/stdin.rs` drives the compositor with plain-text commands, which is handy for
 debugging (`cargo run --example stdin`):

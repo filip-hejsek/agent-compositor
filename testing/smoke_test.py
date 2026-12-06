@@ -2,19 +2,21 @@
 
 Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
 
-    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard|scale]...
+    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard|scale|cli]...
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
 """
 
 import base64
+import json
+import os
 import re
 import subprocess
 import sys
 import time
 
-from mcp_client import Client, save_image
+from mcp_client import HERE, TESSERA, Client, save_image, tessera
 
 
 def check(label, ok):
@@ -745,6 +747,80 @@ def test_scale():
         check("large output: zoom on a region", save_image(r, "large-zoom.png"))
 
 
+def png_size(path):
+    with open(path, "rb") as f:
+        png = f.read(24)
+    return [int.from_bytes(png[16:20]), int.from_bytes(png[20:24])]
+
+
+def test_cli():
+    with Client(log="cli.log") as c:
+        instructions = c.initialize["result"].get("instructions", "")
+        check(
+            "the instructions point at the CLI", TESSERA.split("/")[-1] in instructions
+        )
+        events = subprocess.Popen(
+            [TESSERA, "events", "--timeout", "8"],
+            cwd=HERE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.3)
+
+        r = tessera("run", "./gtk-test-app")
+        m = re.match(r'pid=(\d+) window=(\d+) app_id="gtk-test-app"', r.stdout)
+        check("run starts the app and prints its window", r.returncode == 0 and m)
+        pid, wid = int(m[1]), int(m[2])
+        r = c.call("list_windows")
+        notes = "\n".join(texts(r))
+        check("the MCP notes tell about the window", f"New window: id={wid}" in notes)
+        size = next(
+            w["size"] for w in r["structuredContent"]["windows"] if w["id"] == wid
+        )
+
+        # The CLI runs in the testing directory; screenshots go here
+        path = os.path.abspath("cli.png")
+        r = tessera("screenshot", str(wid), "-o", path)
+        check("screenshot saves a PNG", r.returncode == 0 and png_size(path) == size)
+        r = c.call("left_click", window_id=wid, coordinate=[10, 10])
+        check("a CLI screenshot isn't the MCP tools' screenshot", r.get("isError"))
+
+        r = tessera("--json", "windows")
+        check("windows as JSON", [w["id"] for w in json.loads(r.stdout)] == [wid])
+        r = tessera("wait", "window", "--app-id", "gtk-test-app")
+        check("wait window finds an open window", r.stdout.startswith(f"id={wid} "))
+        r = tessera("wait", "idle", str(wid))
+        check("wait idle", r.returncode == 0)
+
+        waiting = subprocess.Popen(
+            [TESSERA, "wait", "window", "--new", "--app-id", "gtk-test-app"],
+            cwd=HERE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.3)
+        second = c.start_app("./gtk-test-app")["id"]
+        out, _ = waiting.communicate(timeout=20)
+        check("wait window --new waits for a new one", out.startswith(f"id={second} "))
+        c.call("close_window", window_id=second)
+
+        r = c.call("close_window", window_id=wid)
+        r = tessera("wait", "closed", str(wid))
+        check("wait closed", r.returncode == 0)
+        r = tessera("wait", "exit", str(pid))
+        check("wait exit", r.stdout.strip() == "code=0")
+
+        out, _ = events.communicate(timeout=20)
+        print(out)
+        lines = out.splitlines()
+        check(
+            "events",
+            any(line.startswith(f"window-created id={wid} ") for line in lines)
+            and f"window-closed id={wid}" in lines
+            and f"app-exited pid={pid} code=0" in lines,
+        )
+
+
 TESTS = {
     "start_app": test_start_app,
     "gtk": test_gtk,
@@ -755,6 +831,7 @@ TESTS = {
     "batch": test_batch,
     "clipboard": test_clipboard,
     "scale": test_scale,
+    "cli": test_cli,
 }
 
 for name in sys.argv[1:] or TESTS:

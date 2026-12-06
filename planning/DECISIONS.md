@@ -13,9 +13,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   what it sees, so it needs the right information to act on. That needs ways to
   simulate conditions (input devices, protocols, timing) and to capture everything
   an app outputs, more than the streamlined MCP tools give. Such features are built
-  into Tessera first and tested with in-process Rust tests (`tests/`); agents are
-  to reach them through a control CLI rather than more MCP tools (planned, see
-  TODO.md).
+  into Tessera first and tested with in-process Rust tests (`tests/`); agents
+  reach them through the `tessera` CLI rather than more MCP tools (see Control
+  socket and CLI below; most are still to be added, see TODO.md).
   Fully automated tests are not the focus, but features that also serve them are
   welcome.
 - End-to-end tests are Python scripts in `testing/` (an MCP client and test apps),
@@ -45,8 +45,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `exported_window()`, `text_input()`, `commit_text()`, `set_preedit()`,
   `set_decoration_mode()`, `decoration_mode()`, and the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `pointer_axis()`,
-  `touch()`, `key()`, `type_text()`, `find_key()`, ...). Drivers (the MCP
-  server, `examples/stdin.rs`, the tests) are built only on that API.
+  `touch()`, `key()`, `type_text()`, `find_key()`, ...), and `set_app_env()`
+  for drivers' variables in apps' environment. Drivers (the MCP server and
+  control socket, `examples/stdin.rs`, the tests) are built only on that API.
 - Tessera is split from the agent policy built on it. The core is exact
   and unopinionated: positions in logical coordinates relative to the window
   geometry, input sent as asked (pressing a pressed button sends a second press),
@@ -58,9 +59,10 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   mistake checks (`InputError::ButtonHeld`, `KeysHeld`, `ButtonPressed`, ...), key
   combinations with the computer use tool's aliases (`parse_keys`), and
   `resize_window` in pixels, clamped to the output. The decisions about these
-  below are the agent layer's. Settling stays in the MCP layer: it is async polling
-  on the server's runtime, while the agent layer is synchronous on the compositor
-  thread. The core API isn't designed up front: it grows with the features tests
+  below are the agent layer's. Settling stays in the servers' layer (`Driver`,
+  `src/driver.rs`, shared by the MCP server and the control socket): it is async
+  polling on the servers' runtime, while the agent layer is synchronous on the
+  compositor thread. The core API isn't designed up front: it grows with the features tests
   need (commit reports, recording, the manual clock so far), which move agent
   behaviour they collide with into the agent layer.
 - `Agent` owns the `Tessera` and is the event loop's data (`EventLoop<Agent>`):
@@ -457,8 +459,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   pid=4242`, `Window 5 closed.`, `App exited: pid=4242 code=1` (or `signal=N`).
   So the agent learns about windows and exits without polling `list_windows`, also
   about those that happened while it was thinking, and each exactly once. The
-  driver's loop callback formats the events on the compositor thread (titles need
-  `window_info`) into a queue shared with the server (`Notes`); `call_tool` drains
+  loop callback hands the events to `EventHub`, which formats them on the
+  compositor thread (titles need `window_info`) into a queue shared with the
+  server (`Notes`), and also to the control socket's subscribers; `call_tool` drains
   it after the tool, so after settling, and a dialog opened by a click is reported
   with that click. Concurrent calls: whichever finishes first gets the notes.
   Protocol errors leave the queue for the next result. Title changes aren't
@@ -566,6 +569,60 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `/proc` and frozen with `SIGSTOP`. The leader joins its cgroup before exec (the
   shim stays outside, so freezing and `cgroup.kill` don't reach it); if that fails,
   the tree goes on without one.
+
+## Control socket and CLI
+
+- The MCP tools stay a small, curated set; everything else is reached from a shell
+  with the `tessera` CLI, which costs no tokens until used and can be scripted (build
+  an app, start it and check it in one shell command). When `tessera` is installed
+  next to the server, the server's instructions get one sentence with its path,
+  pointing at its `help`. Rejected: more MCP tools, or tool profiles (tokens in every
+  request, and not scriptable); an embedded scripting language such as Rhai or Lua
+  (one more language, and it can't run the build); MCP over the socket with the CLI
+  as an MCP client (small clients get much harder than with JSON lines).
+- The compositor listens on `$XDG_RUNTIME_DIR/agent-compositor/<pid>.sock` (the
+  directory has mode 0700: the socket gives full control) and removes it on exit.
+  One request per connection, a JSON line `{"cmd": …, "args": {…}}`; the answer is
+  `{"event": …}` lines (for `events`), then `{"ok": result}` or `{"error":
+  message}`. Closing the connection cancels the request. The requests are one serde
+  enum (`control::protocol::Request`) that is also the CLI's clap subcommands, so
+  their doc comments are the help, and the CLI checks arguments without a
+  compositor. The CLI formats results as text, and makes paths absolute, since the
+  compositor has another working directory.
+- Served on the MCP server's tokio runtime through the same `Driver` (jobs,
+  settling, starting apps), so window IDs, app windows and settling are shared;
+  windows that CLI-started apps open show up in the MCP notes too. `events`
+  subscribers get unbounded channels from `EventHub`, which describes the events
+  on the compositor thread.
+- Finding the compositor: `--socket`, else `$TESSERA_SOCKET` (set for apps started
+  in it, with `Tessera::set_app_env`), else the one whose parent (the MCP host) is an
+  ancestor of the CLI, since Claude Code is the parent of both its shells and its MCP
+  servers, else the only one; otherwise an error listing them (`tessera instances`
+  shows them all). Sockets whose process is gone are removed. A shell sandboxed
+  apart from the MCP server, unable to reach the socket, is unsupported: the server
+  runs arbitrary programs anyway.
+- `tessera` is a second binary of the package (`src/bin/tessera.rs`), so the
+  instructions can name it by path. It uses clap; the server's four options stay
+  hand-parsed.
+- Output is a line per item, `key=value` with strings quoted like Rust literals (as
+  in the stdin example); `--json` prints results (nothing for null) and events as
+  JSON lines. Errors go to stderr with exit status 1, usage errors 2, so `&&` chains
+  stop at a failure.
+- Exact, like the core: `windows` sizes and screenshots are at full resolution;
+  `screenshot --fit` scales down to the MCP image limits. A CLI screenshot doesn't
+  become the window's latest screenshot for the MCP tools
+  (`Agent::fitted_screenshot`), so adding one to a script for debugging doesn't
+  change what MCP coordinates mean. For the same reason, CLI coordinates (with the
+  input commands, still to come) are logical unless they name a screenshot.
+- `run` starts the program in the CLI's working directory, with `-e NAME=VALUE`
+  variables, and waits like `start_app` (`--timeout`, 5 s by default). A program
+  that exits unsuccessfully or opens no window in time is an error, so scripts
+  stop there; `--no-wait` is for programs without windows. `wait window` (app ID,
+  title substring, PID, parent, `--new`) waits until a matching window has drawn
+  and settled; `wait idle` until a window hasn't committed for 200 ms
+  (`SETTLE_IDLE`); `wait closed`; `wait exit`, only for apps started in the
+  compositor, since only their statuses are known. Waits poll every 10 to 20 ms and
+  fail after `--timeout` (10 s by default).
 
 ## stdin driver
 

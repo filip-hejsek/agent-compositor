@@ -134,6 +134,8 @@ pub struct Tessera {
     frames_sent: u64,
     next_window_id: u64,
     pub(crate) next_client_id: u64,
+    /// Environment variables for apps, besides `WAYLAND_DISPLAY`.
+    app_env: Vec<(OsString, OsString)>,
     pub(crate) events: Vec<Event>,
     /// Whether commits are reported as [`Event::Committed`].
     pub(crate) report_commits: bool,
@@ -293,6 +295,7 @@ impl Tessera {
             frames_sent: 0,
             next_window_id: 1,
             next_client_id: 1,
+            app_env: Vec::new(),
             events: Vec::new(),
             report_commits: false,
             renderer: None,
@@ -413,11 +416,21 @@ impl Tessera {
     }
 
     /// A command for starting `program` as a client of this compositor, with
-    /// [`Tessera::spawn`].
+    /// [`Tessera::spawn`]: it gets `WAYLAND_DISPLAY` and the variables set with
+    /// [`Tessera::set_app_env`].
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command.env("WAYLAND_DISPLAY", &self.socket_name);
+        command.envs(self.app_env.iter().map(|(key, value)| (key, value)));
         command
+    }
+
+    /// Sets an environment variable for the commands [`Tessera::command`] makes from
+    /// now on, such as the address of a driver's own socket.
+    pub fn set_app_env(&mut self, key: impl Into<OsString>, value: impl Into<OsString>) {
+        let key = key.into();
+        self.app_env.retain(|(existing, _)| *existing != key);
+        self.app_env.push((key, value.into()));
     }
 
     /// The ID the next window will get. Windows created later have this ID or a

@@ -7,7 +7,8 @@ use agent_compositor::{Config, agent::ImageLimits};
 const USAGE: &str = "\
 Usage: agent-compositor [OPTIONS]
 
-A Wayland compositor for AI agents, with an MCP server on stdin and stdout.
+A Wayland compositor for AI agents, with an MCP server on stdin and stdout. The
+`tessera` command controls a running instance from a shell.
 
 Options:
   --output-size WxH            Output size in logical pixels [default: 1280x720]

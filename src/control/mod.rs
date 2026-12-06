@@ -1,0 +1,527 @@
+//! The control socket, and the `tessera` CLI that talks to it.
+//!
+//! The MCP server's tools are a small, curated set; everything else the compositor
+//! can do is reached from a shell, with the `tessera` CLI, so it costs the agent no
+//! tokens until it is used, and can be scripted. The compositor listens on a Unix
+//! socket, `$XDG_RUNTIME_DIR/agent-compositor/<pid>.sock`, and serves requests on it
+//! ([`protocol`]) alongside the MCP server, on the same compositor: window IDs are
+//! shared.
+//!
+//! The CLI ([`cli::main`]) finds the right compositor by itself: see
+//! [`cli`].
+
+use std::{
+    fs::{self, DirBuilder, File},
+    io::{self, BufWriter},
+    os::unix::{fs::DirBuilderExt, net},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use serde::Serialize;
+use serde_json::Value;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{
+        UnixListener, UnixStream,
+        unix::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    sync::mpsc,
+};
+
+use crate::{
+    Event, Tessera, WindowId, WindowInfo,
+    driver::{AppSpec, Driver, SETTLE_IDLE, START_POLL, StartError, Stopped},
+    state::window_id,
+};
+
+pub mod cli;
+pub mod protocol;
+
+use protocol::{
+    ClientEntry, EventInfo, EventsArgs, ExitInfo, Request, Response, RunArgs, RunResult,
+    ScreenshotArgs, ScreenshotResult, WaitFor, WaitWindowArgs, WindowEntry,
+};
+
+/// The environment variable that gives the CLI the socket's path. Apps started in the
+/// compositor get it, so scripts run inside it reach their own compositor.
+pub const SOCKET_ENV: &str = "TESSERA_SOCKET";
+
+/// How often waits check again.
+const WAIT_POLL: Duration = Duration::from_millis(10);
+
+/// The directory with the sockets of all running compositors.
+pub fn socket_dir() -> Result<PathBuf, String> {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|dir| !dir.is_empty())
+        .ok_or("XDG_RUNTIME_DIR isn't set")?;
+    Ok(Path::new(&runtime_dir).join("agent-compositor"))
+}
+
+/// The compositor's listening control socket. Dropping it removes the socket file.
+pub(crate) struct ControlSocket {
+    path: PathBuf,
+    listener: net::UnixListener,
+}
+
+impl ControlSocket {
+    /// Creates the socket, named after this process.
+    pub(crate) fn bind() -> io::Result<Self> {
+        let dir = socket_dir().map_err(io::Error::other)?;
+        // Only this user may connect: the socket gives full control
+        match DirBuilder::new().mode(0o700).create(&dir) {
+            Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+            _ => {}
+        }
+        let path = dir.join(format!("{}.sock", std::process::id()));
+        // Left behind by an earlier process with the same ID
+        let _ = fs::remove_file(&path);
+        let listener = net::UnixListener::bind(&path)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self { path, listener })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The listener, for the tokio runtime it is called on.
+    pub(crate) fn listen(&self) -> io::Result<UnixListener> {
+        UnixListener::from_std(self.listener.try_clone()?)
+    }
+}
+
+impl Drop for ControlSocket {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Accepts connections and serves each one's request, until the task is dropped.
+pub(crate) async fn serve(listener: UnixListener, driver: Driver) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(handle(stream, driver.clone()));
+            }
+            Err(err) => {
+                // Such as too many open files; don't spin
+                tracing::warn!(%err, "cannot accept a control connection");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// Serves one request: reads it, runs it, and writes its events and result. Stops
+/// early if the client closes the connection.
+async fn handle(stream: UnixStream, driver: Driver) {
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    let mut line = String::new();
+    // Nothing at all is a client checking that the socket is alive
+    if !matches!(reader.read_line(&mut line).await, Ok(1..)) {
+        return;
+    }
+    let request: Request = match serde_json::from_str(&line) {
+        Ok(request) => request,
+        Err(err) => {
+            let _ = send(&mut write, &Response::Error(format!("bad request: {err}"))).await;
+            return;
+        }
+    };
+    tracing::debug!(?request, "control request");
+    let result = tokio::select! {
+        result = execute(request, &driver, &mut write) => result,
+        () = closed(reader) => return,
+    };
+    let response = match result {
+        Ok(value) => Response::Ok(value),
+        Err(Failure::Message(message)) => Response::Error(message),
+        Err(Failure::Gone) => return,
+    };
+    let _ = send(&mut write, &response).await;
+}
+
+/// Returns when the client closes the connection.
+async fn closed(mut reader: BufReader<OwnedReadHalf>) {
+    let mut buffer = [0; 256];
+    while let Ok(1..) = reader.read(&mut buffer).await {}
+}
+
+async fn send(write: &mut OwnedWriteHalf, response: &Response) -> io::Result<()> {
+    let mut line = serde_json::to_string(response).map_err(io::Error::other)?;
+    line.push('\n');
+    write.write_all(line.as_bytes()).await
+}
+
+/// Why a request failed.
+enum Failure {
+    /// A message for the client.
+    Message(String),
+    /// The client is gone, so there is nobody to tell.
+    Gone,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_owned())
+    }
+}
+
+impl From<Stopped> for Failure {
+    fn from(stopped: Stopped) -> Self {
+        Self::Message(stopped.to_string())
+    }
+}
+
+impl From<StartError> for Failure {
+    fn from(err: StartError) -> Self {
+        match err {
+            StartError::Failed(message) => Self::Message(message),
+            StartError::Stopped(stopped) => stopped.into(),
+        }
+    }
+}
+
+type Outcome = Result<Value, Failure>;
+
+fn json(value: impl Serialize) -> Outcome {
+    serde_json::to_value(value).map_err(|err| Failure::Message(err.to_string()))
+}
+
+async fn execute(request: Request, driver: &Driver, write: &mut OwnedWriteHalf) -> Outcome {
+    match request {
+        Request::Windows => json(driver.run(|state| windows(state.tessera())).await?),
+        Request::Clients => json(driver.run(|state| clients(state.tessera())).await?),
+        Request::Run(args) => run(driver, args).await,
+        Request::Screenshot(args) => screenshot(driver, args).await,
+        Request::Events(args) => events(driver, args, write).await,
+        Request::Wait(WaitFor::Window(args)) => wait_window(driver, args).await,
+        Request::Wait(WaitFor::Idle(args)) => {
+            wait_idle(driver, WindowId(args.window), seconds(args.timeout)?).await
+        }
+        Request::Wait(WaitFor::Closed(args)) => {
+            wait_closed(driver, WindowId(args.window), seconds(args.timeout)?).await
+        }
+        Request::Wait(WaitFor::Exit(args)) => {
+            wait_exit(driver, args.pid, seconds(args.timeout)?).await
+        }
+    }
+}
+
+/// A timeout in seconds as a duration.
+fn seconds(seconds: f64) -> Result<Duration, Failure> {
+    Duration::try_from_secs_f64(seconds)
+        .map_err(|_| Failure::Message(format!("bad timeout {seconds}")))
+}
+
+fn window_entry(info: WindowInfo) -> WindowEntry {
+    WindowEntry {
+        id: info.id.0,
+        title: info.title,
+        app_id: info.app_id,
+        client: info.client.map(|client| client.0),
+        pid: info.pid,
+        size: info.size.map(|size| [size.w as u32, size.h as u32]),
+        parent: info.parent.map(|parent| parent.0),
+        modal: info.modal,
+        has_popups: info.has_popups,
+    }
+}
+
+fn windows(state: &Tessera) -> Vec<WindowEntry> {
+    (state.windows.iter().map(window_id))
+        .filter_map(|id| state.window_info(id))
+        .map(window_entry)
+        .collect()
+}
+
+fn clients(state: &Tessera) -> Vec<ClientEntry> {
+    (state.clients().into_iter())
+        .map(|client| ClientEntry {
+            id: client.id.0,
+            pid: client.pid,
+            name: client.name,
+            windows: client.windows.into_iter().map(|id| id.0).collect(),
+        })
+        .collect()
+}
+
+async fn run(driver: &Driver, args: RunArgs) -> Outcome {
+    let timeout = seconds(args.timeout)?;
+    let app = AppSpec {
+        program: args.program.into(),
+        args: args.args.into_iter().map(Into::into).collect(),
+        cwd: args.cwd,
+        env: (args.env.into_iter())
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect(),
+    };
+    if args.no_wait {
+        let pid = driver.spawn(app).await?;
+        return json(RunResult { pid, window: None });
+    }
+    let started = driver.start_app(app, timeout).await?;
+    let (pid, window) = (started.pid, started.window);
+    let (info, status) = driver
+        .run(move |state| {
+            let state = state.tessera();
+            let info = window.and_then(|id| state.window_info(id));
+            (info, state.app_exit(pid))
+        })
+        .await?;
+    match (info, status) {
+        (Some(info), _) => json(RunResult {
+            pid,
+            window: Some(window_entry(info)),
+        }),
+        (None, Some(status)) => Err(format!(
+            "pid {pid} exited ({}) without opening a window",
+            protocol::format_exit(&exit_info(status))
+        )
+        .into()),
+        (None, None) => Err(format!(
+            "pid {pid} opened no window within {} s; it is still running",
+            args.timeout
+        )
+        .into()),
+    }
+}
+
+fn exit_info(status: std::process::ExitStatus) -> ExitInfo {
+    use std::os::unix::process::ExitStatusExt;
+    ExitInfo {
+        code: status.code(),
+        signal: status.signal(),
+    }
+}
+
+async fn screenshot(driver: &Driver, args: ScreenshotArgs) -> Outcome {
+    let id = WindowId(args.window);
+    let fit = args.fit;
+    let (image, full_size) = driver
+        .run(move |state| {
+            if fit {
+                let shot = state.fitted_screenshot(id)?;
+                Ok((
+                    shot.image,
+                    [shot.full_size.w as u32, shot.full_size.h as u32],
+                ))
+            } else {
+                let image = state.tessera_mut().screenshot(id)?;
+                let size = [image.width, image.height];
+                Ok((image, size))
+            }
+        })
+        .await?
+        .map_err(|err: crate::ScreenshotError| format!("window {id}: {err}"))?;
+    let size = [image.width, image.height];
+    let path = args.output;
+    // Encoding is slow for big windows, so keep it off the server's thread
+    let written = tokio::task::spawn_blocking({
+        let path = path.clone();
+        move || -> Result<(), String> {
+            let file = File::create(&path).map_err(|err| err.to_string())?;
+            (image.write_png(BufWriter::new(file))).map_err(|err| err.to_string())
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    written.map_err(|err| format!("cannot write {}: {err}", path.display()))?;
+    json(ScreenshotResult {
+        path,
+        size,
+        full_size,
+    })
+}
+
+async fn events(driver: &Driver, args: EventsArgs, write: &mut OwnedWriteHalf) -> Outcome {
+    let deadline = match args.timeout {
+        Some(timeout) => Some(Instant::now() + seconds(timeout)?),
+        None => None,
+    };
+    let mut events = driver.events.subscribers.subscribe();
+    loop {
+        let event = match deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline.into(), events.recv()).await {
+                Ok(event) => event,
+                Err(_) => return Ok(Value::Null),
+            },
+            None => events.recv().await,
+        };
+        // The compositor dropped the subscribers
+        let event = event.ok_or(Stopped)?;
+        if !args.windows.is_empty() && !event.window().is_some_and(|id| args.windows.contains(&id))
+        {
+            continue;
+        }
+        if send(write, &Response::Event(event)).await.is_err() {
+            return Err(Failure::Gone);
+        }
+    }
+}
+
+async fn wait_window(driver: &Driver, args: WaitWindowArgs) -> Outcome {
+    let timeout = seconds(args.timeout)?;
+    let deadline = Instant::now() + timeout;
+    let first = match args.new {
+        true => driver.run(|state| state.tessera().next_window_id()).await?,
+        false => WindowId(0),
+    };
+    loop {
+        let filter = args.clone();
+        let found = driver
+            .run(move |state| {
+                let state = state.tessera();
+                (state.windows.iter().map(window_id))
+                    .filter(|id| id.0 >= first.0)
+                    .filter_map(|id| state.window_info(id))
+                    .find(|info| info.size.is_some() && window_matches(info, &filter))
+                    .map(|info| (info.id, state.commits(info.id)))
+            })
+            .await?;
+        if let Some((id, commits)) = found {
+            driver.settle_new_window(id, commits).await?;
+            let info = driver
+                .run(move |state| state.tessera().window_info(id))
+                .await?;
+            // Otherwise it closed meanwhile; look again
+            if let Some(info) = info {
+                return json(window_entry(info));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("no matching window within {} s", args.timeout).into());
+        }
+        tokio::time::sleep(START_POLL).await;
+    }
+}
+
+fn window_matches(info: &WindowInfo, filter: &WaitWindowArgs) -> bool {
+    (filter.app_id.is_none() || info.app_id == filter.app_id)
+        && (filter.title.as_ref()).is_none_or(|text| {
+            (info.title.as_ref()).is_some_and(|title| title.contains(text.as_str()))
+        })
+        && (filter.pid.is_none() || info.pid == filter.pid)
+        && (filter.parent.is_none() || info.parent.map(|id| id.0) == filter.parent)
+}
+
+async fn wait_idle(driver: &Driver, id: WindowId, timeout: Duration) -> Outcome {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let commits = driver.run(move |state| state.tessera().commits(id)).await?;
+        let commits = commits.ok_or_else(|| format!("no window {id}"))?;
+        if commits
+            .last
+            .is_none_or(|last| last.elapsed() >= SETTLE_IDLE)
+        {
+            return Ok(Value::Null);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "window {id} is still drawing after {} s",
+                timeout.as_secs_f64()
+            )
+            .into());
+        }
+        tokio::time::sleep(WAIT_POLL).await;
+    }
+}
+
+async fn wait_closed(driver: &Driver, id: WindowId, timeout: Duration) -> Outcome {
+    let deadline = Instant::now() + timeout;
+    let exists = driver
+        .run(move |state| id.0 < state.tessera().next_window_id().0)
+        .await?;
+    if !exists {
+        return Err(format!("no window {id}").into());
+    }
+    loop {
+        if driver
+            .run(move |state| state.tessera().window(id).is_none())
+            .await?
+        {
+            return Ok(Value::Null);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "window {id} is still open after {} s",
+                timeout.as_secs_f64()
+            )
+            .into());
+        }
+        tokio::time::sleep(WAIT_POLL).await;
+    }
+}
+
+async fn wait_exit(driver: &Driver, pid: u32, timeout: Duration) -> Outcome {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let (started, status) = driver
+            .run(move |state| {
+                let state = state.tessera();
+                (state.is_app(pid), state.app_exit(pid))
+            })
+            .await?;
+        if !started {
+            return Err(format!("pid {pid} wasn't started in the compositor").into());
+        }
+        if let Some(status) = status {
+            return json(exit_info(status));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "pid {pid} is still running after {} s",
+                timeout.as_secs_f64()
+            )
+            .into());
+        }
+        tokio::time::sleep(WAIT_POLL).await;
+    }
+}
+
+/// The connections following events (`events`).
+#[derive(Clone, Default)]
+pub(crate) struct Subscribers(Arc<Mutex<Vec<mpsc::UnboundedSender<EventInfo>>>>);
+
+impl Subscribers {
+    fn subscribe(&self) -> mpsc::UnboundedReceiver<EventInfo> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.0.lock().unwrap().push(sender);
+        receiver
+    }
+
+    /// Sends an event to every subscriber, dropping those that are gone. Runs on the
+    /// compositor thread, since describing an event needs the compositor.
+    pub(crate) fn publish(&self, state: &Tessera, event: &Event) {
+        let mut subscribers = self.0.lock().unwrap();
+        if subscribers.is_empty() {
+            return;
+        }
+        let info = match *event {
+            Event::WindowCreated(id) => match state.window_info(id) {
+                Some(info) => EventInfo::WindowCreated(window_entry(info)),
+                None => return,
+            },
+            Event::WindowTitleChanged(id) => EventInfo::TitleChanged {
+                id: id.0,
+                title: state.window_info(id).and_then(|info| info.title),
+            },
+            Event::WindowDestroyed(id) => EventInfo::WindowClosed { id: id.0 },
+            Event::AppExited { pid, status } => EventInfo::AppExited {
+                pid,
+                exit: exit_info(status),
+            },
+            Event::Committed(_) | Event::Frame(_) => return,
+        };
+        subscribers.retain(|subscriber| subscriber.send(info.clone()).is_ok());
+    }
+}

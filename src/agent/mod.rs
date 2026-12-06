@@ -88,6 +88,20 @@ impl Agent {
     /// Renders a window like [`Tessera::screenshot`], scaled down if it exceeds the
     /// image limits. Pointer positions are in its pixel space afterwards.
     pub fn screenshot(&mut self, id: WindowId) -> Result<WindowScreenshot, ScreenshotError> {
+        let screenshot = self.fitted_screenshot(id)?;
+        let image = &screenshot.image;
+        let size = (image.width as i32, image.height as i32).into();
+        let logical = screenshot
+            .full_size
+            .to_f64()
+            .to_logical(self.output_scale());
+        self.record_screenshot(id, size, logical);
+        Ok(screenshot)
+    }
+
+    /// Renders a window like [`Agent::screenshot`], without making it the window's
+    /// latest screenshot, so pointer positions stay in the previous one's pixel space.
+    pub fn fitted_screenshot(&mut self, id: WindowId) -> Result<WindowScreenshot, ScreenshotError> {
         let rendered = self.tessera.render_window_image(id)?;
         let full_size = (rendered.width as i32, rendered.height as i32).into();
         let size = self.image_limits.fit(full_size);
@@ -102,8 +116,6 @@ impl Agent {
             }
         };
         crate::screenshot::unpremultiply(&mut image.pixels);
-        let logical = full_size.to_f64().to_logical(self.output_scale());
-        self.record_screenshot(id, size, logical);
         Ok(WindowScreenshot { image, full_size })
     }
 

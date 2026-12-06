@@ -1,0 +1,170 @@
+//! The control socket and the `tessera` CLI, against the real server binary. Windows
+//! need real apps, so they are checked in `testing/smoke_test.py`.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// The server, running until dropped (which closes its stdin, like an MCP client
+/// disconnecting).
+struct Server {
+    child: Child,
+    socket: PathBuf,
+}
+
+impl Server {
+    fn start() -> Self {
+        let child = Command::new(env!("CARGO_BIN_EXE_agent-compositor"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR is set");
+        let socket = PathBuf::from(runtime_dir)
+            .join("agent-compositor")
+            .join(format!("{}.sock", child.id()));
+        let start = Instant::now();
+        while !socket.exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no control socket"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        Self { child, socket }
+    }
+
+    /// Runs the CLI, finding the server by itself: it is the one this process (the
+    /// CLI's parent) started.
+    fn cli(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_tessera"))
+            .args(args)
+            .env_remove("TESSERA_SOCKET")
+            .output()
+            .unwrap()
+    }
+
+    /// Runs the CLI and returns its stdout, checking that it succeeded.
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.cli(args);
+        assert!(
+            output.status.success(),
+            "tessera {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Runs the CLI and returns its error message, checking that it failed.
+    fn fails(&self, args: &[&str]) -> String {
+        let output = self.cli(args);
+        assert_eq!(output.status.code(), Some(1), "tessera {args:?}");
+        assert!(output.stdout.is_empty());
+        String::from_utf8(output.stderr).unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn cli() {
+    let server = Server::start();
+
+    let instances = server.ok(&["instances"]);
+    let ours = format!("pid={} ", server.child.id());
+    let selected = instances.lines().find(|line| line.ends_with(" selected"));
+    assert!(
+        selected.is_some_and(|line| line.starts_with(&ours)),
+        "{instances}"
+    );
+
+    assert_eq!(server.ok(&["windows"]), "");
+    assert_eq!(server.ok(&["--json", "windows"]), "[]\n");
+
+    // Apps get the socket, and run in the CLI's directory
+    let socket = server.socket.to_str().unwrap();
+    let script =
+        format!("test \"$TESSERA_SOCKET\" = '{socket}' && test \"$PWD\" = \"$1\" && exit 3");
+    let cwd = std::env::current_dir().unwrap();
+    let started = server.ok(&[
+        "run",
+        "--no-wait",
+        "sh",
+        "-c",
+        &script,
+        "sh",
+        cwd.to_str().unwrap(),
+    ]);
+    let pid = started.trim().strip_prefix("pid=").expect(&started);
+    assert_eq!(server.ok(&["wait", "exit", pid]), "code=3\n");
+    assert!(
+        server
+            .fails(&["wait", "exit", "1"])
+            .contains("wasn't started")
+    );
+
+    // A program without a window
+    let error = server.fails(&["run", "--timeout", "0.2", "sleep", "10"]);
+    assert!(error.contains("opened no window within 0.2 s"), "{error}");
+    let error = server.fails(&["run", "false"]);
+    assert!(
+        error.contains("exited (code=1) without opening a window"),
+        "{error}"
+    );
+    assert!(
+        server
+            .fails(&["run", "/nonexistent"])
+            .contains("cannot start")
+    );
+
+    assert!(
+        server
+            .fails(&["screenshot", "1", "-o", "x.png"])
+            .contains("window 1")
+    );
+    assert!(server.fails(&["wait", "idle", "1"]).contains("no window 1"));
+    assert!(
+        server
+            .fails(&["wait", "closed", "1"])
+            .contains("no window 1")
+    );
+    let error = server.fails(&["wait", "window", "--timeout", "0.1"]);
+    assert!(error.contains("no matching window"), "{error}");
+
+    // Events stream until the timeout
+    let events = thread::scope(|scope| {
+        let events = scope.spawn(|| server.ok(&["--json", "events", "--timeout", "2"]));
+        thread::sleep(Duration::from_millis(500));
+        server.ok(&["run", "--no-wait", "sh", "-c", "exit 4"]);
+        events.join().unwrap()
+    });
+    let event: serde_json::Value = serde_json::from_str(events.trim()).expect(&events);
+    assert_eq!(event["type"], "app-exited");
+    assert_eq!(event["code"], 4);
+
+    // The protocol directly: a bad request, and a closed connection cancels a request
+    let mut stream = UnixStream::connect(&server.socket).unwrap();
+    stream.write_all(b"{\"cmd\": \"bogus\"}\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).unwrap();
+    assert!(line.starts_with("{\"error\":\"bad request"), "{line}");
+    let mut stream = UnixStream::connect(&server.socket).unwrap();
+    stream.write_all(b"{\"cmd\": \"events\"}\n").unwrap();
+    drop(stream);
+    assert_eq!(server.ok(&["windows"]), "");
+
+    let socket = server.socket.clone();
+    drop(server);
+    assert!(!socket.exists(), "the socket is removed on exit");
+}

@@ -119,6 +119,11 @@ impl Tessera {
         Ok(pid)
     }
 
+    /// Whether a process was started with [`Tessera::spawn`].
+    pub fn is_app(&self, pid: u32) -> bool {
+        self.apps.started.iter().any(|app| app.pid == pid)
+    }
+
     /// How an app started with [`Tessera::spawn`] exited, or `None` if it is still
     /// running (or wasn't started with it).
     pub fn app_exit(&self, pid: u32) -> Option<ExitStatus> {

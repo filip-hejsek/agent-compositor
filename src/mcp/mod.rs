@@ -1,18 +1,19 @@
 //! The MCP server, over stdio.
 //!
 //! The compositor runs on the calloop event loop on the main thread, and the MCP
-//! server runs on a tokio runtime on a second thread. Tool calls are sent to the
-//! compositor as closures over a calloop channel, and their results come back over a
-//! oneshot channel. The compositor stops when the MCP client disconnects.
+//! server runs on a tokio runtime on a second thread, together with the control
+//! socket ([`crate::control`]); both reach the compositor through a
+//! `Driver` (`src/driver.rs`). The compositor stops when the MCP client disconnects.
 
 use std::{
     error::Error,
     io::Cursor,
     os::unix::process::ExitStatusExt,
+    path::PathBuf,
     process::ExitStatus,
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
@@ -33,19 +34,17 @@ use smithay::{
     backend::input::ButtonState,
     input::pointer::CursorImageStatus,
     reexports::{
-        calloop::{
-            EventLoop,
-            channel::{self, Sender},
-        },
+        calloop::{EventLoop, channel},
         wayland_server::Display,
     },
     utils::{Physical, Size},
 };
-use tokio::sync::oneshot;
 
 use crate::{
     ClipboardError, Commits, Config, Event, MouseButton, Screenshot, Selection, Tessera, WindowId,
     agent::{Agent, ImageLimits},
+    control,
+    driver::{AppSpec, Driver, EventHub, Job, START_TIMEOUT, StartError, Stopped},
 };
 
 mod actions;
@@ -76,22 +75,14 @@ get_clipboard with ctrl+v and ctrl+c. To see what many windows show at once, for
 app opened several, use preview_windows. Results end with notes about windows \
 that opened or closed and apps that exited since the previous result.";
 
-/// After an input action, the tool waits for the window to settle: until it has
-/// redrawn and then been idle for `SETTLE_IDLE`, or it hasn't redrawn within
-/// `SETTLE_FIRST_COMMIT` (the action changed nothing visible, or opened another
-/// window), or `SETTLE_MAX` has passed (it is animating). See planning/DECISIONS.md.
-const SETTLE_IDLE: Duration = Duration::from_millis(200);
-const SETTLE_FIRST_COMMIT: Duration = Duration::from_millis(300);
-const SETTLE_MAX: Duration = Duration::from_secs(1);
-/// How often to check for commits while settling.
-const SETTLE_POLL: Duration = Duration::from_millis(10);
-
-/// How long `start_app` waits for a new window, and how often it checks.
-const START_TIMEOUT: Duration = Duration::from_secs(5);
-const START_POLL: Duration = Duration::from_millis(20);
-/// How long `start_app` waits for a new window to settle, at most. Longer than
-/// `SETTLE_MAX`, because apps often draw a few times while they start.
-const START_SETTLE_MAX: Duration = Duration::from_secs(2);
+/// Added to the instructions when the `tessera` CLI is installed next to the server:
+/// the CLI's path, then the rest.
+const CLI_INSTRUCTIONS: [&str; 2] = [
+    "\n\nThe command-line tool ",
+    " works on the same windows from a shell, for scripts: start an app you just \
+     built, wait for windows, save screenshots to files, follow events. Run it with \
+     help to see its commands.",
+];
 
 /// The most windows `preview_windows` shows images of in one call, to keep the
 /// number of images in the conversation down.
@@ -102,22 +93,26 @@ const MAX_PREVIEWS: usize = 16;
 const CLIPBOARD_LIMIT: usize = 1024 * 1024;
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A piece of work for the compositor thread.
-type Job = Box<dyn FnOnce(&mut Agent) + Send>;
-
 /// Runs the compositor with an MCP server on stdin and stdout, until the client
 /// disconnects.
+///
+/// The control socket ([`crate::control`]) serves the same compositor for the
+/// `tessera` CLI meanwhile; programs started by the compositor get its path as
+/// `TESSERA_SOCKET`.
 ///
 /// Logs must not go to stdout. Programs started by the compositor get `/dev/null` as
 /// stdin, and their stdout goes to stderr.
 pub fn run_stdio(config: Config, image_limits: ImageLimits) -> Result<(), Box<dyn Error>> {
     let mut event_loop: EventLoop<Agent> = EventLoop::try_new()?;
     let display: Display<Tessera> = Display::new()?;
-    let tessera = Tessera::new(&mut event_loop, display, config);
+    let mut tessera = Tessera::new(&mut event_loop, display, config);
     tracing::info!("listening on {:?}", tessera.socket_name);
+    let control_socket = control::ControlSocket::bind()?;
+    tracing::info!("control socket at {:?}", control_socket.path());
+    tessera.set_app_env(control::SOCKET_ENV, control_socket.path());
     let mut state = Agent::new(tessera, image_limits);
 
-    let notes = Notes::default();
+    let events = EventHub::default();
     let (job_sender, job_channel) = channel::channel::<Job>();
     event_loop
         .handle()
@@ -127,14 +122,14 @@ pub fn run_stdio(config: Config, image_limits: ImageLimits) -> Result<(), Box<dy
             channel::Event::Closed => state.tessera().loop_signal.stop(),
         })?;
 
-    let server_thread = thread::Builder::new().name("mcp".into()).spawn({
-        let notes = notes.clone();
-        move || serve_stdio(job_sender, notes)
-    })?;
+    let driver = Driver::new(job_sender, events.clone());
+    let server_thread = thread::Builder::new()
+        .name("mcp".into())
+        .spawn(move || serve_stdio(driver, control_socket))?;
 
     event_loop.run(None, &mut state, |state| {
         state.tessera_mut().refresh();
-        notes.queue(state);
+        events.dispatch(state);
     })?;
 
     match server_thread.join() {
@@ -143,22 +138,37 @@ pub fn run_stdio(config: Config, image_limits: ImageLimits) -> Result<(), Box<dy
     }
 }
 
-fn serve_stdio(job_sender: Sender<Job>, notes: Notes) -> Result<(), Box<dyn Error + Send + Sync>> {
+/// Serves MCP on stdio and the control socket, until the MCP client disconnects.
+/// Dropping the job channel's sender at the end stops the compositor.
+fn serve_stdio(
+    driver: Driver,
+    control_socket: control::ControlSocket,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async move {
-        let server = Server::new(job_sender, notes)
+    let result = runtime.block_on(async {
+        let listener = control_socket.listen()?;
+        let control = tokio::spawn(control::serve(listener, driver.clone()));
+        let server = Server::new(driver)
             .serve(rmcp::transport::stdio_pipes())
-            .await?;
-        server.waiting().await?;
-        Ok(())
-    })
+            .await;
+        let result = match server {
+            Ok(server) => server.waiting().await.map(|_| ()).map_err(Into::into),
+            Err(err) => Err(err.into()),
+        };
+        control.abort();
+        result
+    });
+    // Ends the control connections' tasks, which hold job senders
+    drop(runtime);
+    drop(control_socket);
+    result
 }
 
 /// Notes about compositor events for the agent, waiting for the next tool result.
 #[derive(Clone, Default)]
-struct Notes(Arc<Mutex<Vec<Note>>>);
+pub(crate) struct Notes(Arc<Mutex<Vec<Note>>>);
 
 struct Note {
     event: Event,
@@ -166,21 +176,11 @@ struct Note {
 }
 
 impl Notes {
-    /// Takes the compositor's events, logs them and queues notes about them. Runs on
-    /// the compositor thread after every batch of events, and in jobs that need the
-    /// notes up to date.
-    fn queue(&self, state: &mut Agent) {
-        let events = state.tessera_mut().take_events();
-        let state = state.tessera();
-        if events.is_empty() {
-            return;
-        }
-        let mut notes = self.0.lock().unwrap();
-        for event in events {
-            log_event(state, &event);
-            if let Some(text) = describe_event(state, &event) {
-                notes.push(Note { event, text });
-            }
+    /// Queues a note about an event, if the agent needs to hear about it. Runs on the
+    /// compositor thread ([`EventHub::dispatch`]).
+    pub(crate) fn push(&self, state: &Tessera, event: Event) {
+        if let Some(text) = describe_event(state, &event) {
+            self.0.lock().unwrap().push(Note { event, text });
         }
     }
 
@@ -204,24 +204,6 @@ impl Notes {
             None => content.len(),
         };
         content.insert(index, ContentBlock::text(lines.join("\n")));
-    }
-}
-
-fn log_event(state: &Tessera, event: &Event) {
-    match *event {
-        Event::WindowCreated(id) => {
-            let info = state.window_info(id);
-            let title = info.as_ref().and_then(|info| info.title.as_deref());
-            let app_id = info.as_ref().and_then(|info| info.app_id.as_deref());
-            tracing::info!(%id, ?title, ?app_id, "window created");
-        }
-        Event::WindowTitleChanged(id) => {
-            let title = state.window_info(id).and_then(|info| info.title);
-            tracing::debug!(%id, ?title, "window title changed");
-        }
-        Event::WindowDestroyed(id) => tracing::info!(%id, "window destroyed"),
-        // Logged by the compositor; commits and frames aren't turned on
-        Event::AppExited { .. } | Event::Committed(_) | Event::Frame(_) => {}
     }
 }
 
@@ -266,8 +248,10 @@ fn describe_event(state: &Tessera, event: &Event) -> Option<String> {
 
 #[derive(Clone)]
 struct Server {
-    jobs: Sender<Job>,
+    driver: Driver,
     notes: Notes,
+    /// The `tessera` CLI, if it is installed next to the server.
+    cli: Option<PathBuf>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -452,14 +436,19 @@ fn selection_name(selection: Selection) -> String {
 
 #[tool_router]
 impl Server {
-    fn new(jobs: Sender<Job>, notes: Notes) -> Self {
+    fn new(driver: Driver) -> Self {
         let mut tool_router = Self::tool_router();
         for route in tool_router.map.values_mut() {
             schema::tidy_tool(&mut route.attr);
         }
+        let cli = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("tessera")))
+            .filter(|cli| cli.is_file());
         Self {
-            jobs,
-            notes,
+            notes: driver.events.notes.clone(),
+            driver,
+            cli,
             tool_router,
         }
     }
@@ -469,14 +458,13 @@ impl Server {
         &self,
         f: impl FnOnce(&mut Agent) -> T + Send + 'static,
     ) -> Result<T, McpError> {
-        let stopped = || McpError::internal_error("the compositor has stopped", None);
-        let (result_sender, result) = oneshot::channel();
-        self.jobs
-            .send(Box::new(move |state| {
-                let _ = result_sender.send(f(state));
-            }))
-            .map_err(|_| stopped())?;
-        result.await.map_err(|_| stopped())
+        Ok(self.driver.run(f).await?)
+    }
+
+    /// Queues the notes about events up to now. Runs on the compositor thread.
+    fn dispatch_events(&self) -> impl Fn(&mut Agent) + Send + 'static {
+        let events = self.driver.events.clone();
+        move |state| events.dispatch(state)
     }
 
     /// Adds a screenshot of a window to a tool result, if `screenshot` is set.
@@ -526,55 +514,9 @@ impl Server {
         }
     }
 
-    /// Waits until a window has reacted to input and gone quiet, or it is clear it
-    /// won't, given its commits right after the input was sent.
-    ///
-    /// The commits must be read in the same job as the input, so none are missed.
+    /// Waits until a window has reacted to input and gone quiet ([`Driver::settle`]).
     async fn settle(&self, id: WindowId, commits: Option<Commits>) -> Result<(), McpError> {
-        self.settle_within(id, commits, SETTLE_MAX).await
-    }
-
-    /// Like [`Server::settle`], giving up after `max` rather than `SETTLE_MAX`.
-    async fn settle_within(
-        &self,
-        id: WindowId,
-        commits: Option<Commits>,
-        max: Duration,
-    ) -> Result<(), McpError> {
-        let Some(before) = commits else {
-            return Ok(());
-        };
-        let start = Instant::now();
-        // When a commit was first seen, for tuning the constants
-        let mut first_commit = None;
-        let outcome = loop {
-            tokio::time::sleep(SETTLE_POLL).await;
-            let Some(commits) = self.run(move |state| state.tessera().commits(id)).await? else {
-                break "window gone";
-            };
-            let now = Instant::now();
-            match commits.last {
-                Some(last) if commits.count > before.count => {
-                    first_commit.get_or_insert(now - start);
-                    if now - last >= SETTLE_IDLE {
-                        break "idle";
-                    }
-                }
-                _ if now - start >= SETTLE_FIRST_COMMIT => break "no commit",
-                _ => {}
-            }
-            if now - start >= max {
-                break "still drawing";
-            }
-        };
-        tracing::debug!(
-            %id,
-            outcome,
-            first_commit_ms = first_commit.map(|t| t.as_millis()),
-            elapsed_ms = start.elapsed().as_millis(),
-            "settled"
-        );
-        Ok(())
+        Ok(self.driver.settle(id, commits).await?)
     }
 
     /// Starts a graphical program inside the compositor and waits up to 5 s for a new
@@ -589,8 +531,8 @@ impl Server {
         let screenshot = params.screenshot;
         let started = match self.start_and_wait(params).await {
             Ok(started) => started,
-            Err(StartError::Tool(message)) => return Ok(tool_error(message)),
-            Err(StartError::Mcp(err)) => return Err(err),
+            Err(StartError::Failed(message)) => return Ok(tool_error(message)),
+            Err(StartError::Stopped(stopped)) => return Err(stopped.into()),
         };
         let window = started.window.as_ref().map(|window| WindowId(window.id));
         let value = serde_json::to_value(started)
@@ -603,56 +545,21 @@ impl Server {
     }
 
     async fn start_and_wait(&self, params: StartAppParams) -> Result<StartAppResult, StartError> {
-        let pid = self
-            .run(move |state| {
-                let state = state.tessera_mut();
-                let mut command = state.command(&params.program);
-                command.args(&params.args);
-                let pid = state
-                    .spawn(command)
-                    .map_err(|err| format!("cannot start {:?}: {err}", params.program))?;
-                tracing::info!(pid, program = params.program, "started");
-                Ok::<_, String>(pid)
-            })
-            .await??;
-
-        let start = Instant::now();
-        let window = loop {
-            tokio::time::sleep(START_POLL).await;
-            let (window, status) = self
-                .run(move |state| {
-                    let state = state.tessera();
-                    let window = state.app_window(pid).map(|id| (id, state.commits(id)));
-                    (window, state.app_exit(pid))
-                })
-                .await?;
-            if window.is_some() {
-                break window;
-            }
-            // A program that exits successfully may have handed over to another process
-            if status.is_some_and(|status| !status.success()) || start.elapsed() >= START_TIMEOUT {
-                break None;
-            }
+        let app = AppSpec {
+            program: params.program.into(),
+            args: params.args.into_iter().map(Into::into).collect(),
+            cwd: None,
+            env: Vec::new(),
         };
-
-        let window = window.map(|(id, commits)| {
-            // Count the first frame as the reaction to wait for, so the wait ends
-            // once the window has been idle since its latest one
-            let before = commits.map(|commits| Commits {
-                count: commits.count.saturating_sub(1),
-                ..commits
-            });
-            (id, before)
-        });
-        if let Some((id, before)) = window {
-            self.settle_within(id, before, START_SETTLE_MAX).await?;
-        }
-        let window = window.map(|(id, _)| id);
+        let started = self.driver.start_app(app, START_TIMEOUT).await?;
+        let (pid, window) = (started.pid, started.window);
+        let dispatch = self.dispatch_events();
         let notes = self.notes.clone();
         let (info, size, status) = self
+            .driver
             .run(move |state| {
                 // The result tells about the window and the exit, so the notes needn't
-                notes.queue(state);
+                dispatch(state);
                 let size = window.and_then(|id| state.screenshot_size(id));
                 let state = state.tessera();
                 let status = state.app_exit(pid);
@@ -664,11 +571,9 @@ impl Server {
                 (window.and_then(|id| state.window_info(id)), size, status)
             })
             .await?;
-        let window = info.map(|info| window_entry(info, size));
-        tracing::info!(pid, window = ?window.as_ref().map(|w| w.id), ?status, elapsed_ms = start.elapsed().as_millis(), "app started");
         Ok(StartAppResult {
             pid,
-            window,
+            window: info.map(|info| window_entry(info, size)),
             exit: status.map(ExitInfo::from),
         })
     }
@@ -830,10 +735,11 @@ impl Server {
             return Ok(tool_error(err.to_string()));
         }
         self.settle(id, commits).await?;
+        let dispatch = self.dispatch_events();
         let notes = self.notes.clone();
         let closed = self
             .run(move |state| {
-                notes.queue(state);
+                dispatch(state);
                 let closed = state.tessera().window(id).is_none();
                 if closed {
                     // The result says so
@@ -1184,26 +1090,19 @@ impl ServerHandler for Server {
                 env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(match &self.cli {
+                Some(cli) => {
+                    let [before, after] = CLI_INSTRUCTIONS;
+                    format!("{INSTRUCTIONS}{before}{}{after}", cli.display())
+                }
+                None => INSTRUCTIONS.to_owned(),
+            })
     }
 }
 
-/// Why `start_app` failed: the program couldn't be started (a tool error), or the
-/// compositor is gone.
-enum StartError {
-    Tool(String),
-    Mcp(McpError),
-}
-
-impl From<String> for StartError {
-    fn from(message: String) -> Self {
-        Self::Tool(message)
-    }
-}
-
-impl From<McpError> for StartError {
-    fn from(err: McpError) -> Self {
-        Self::Mcp(err)
+impl From<Stopped> for McpError {
+    fn from(stopped: Stopped) -> Self {
+        McpError::internal_error(stopped.to_string(), None)
     }
 }
 

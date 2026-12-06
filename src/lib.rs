@@ -7,7 +7,8 @@
 //! Tessera itself is exact and unopinionated, for testing GUI apps: positions are in
 //! logical coordinates, input is sent as asked, and screenshots are at full
 //! resolution. The agent layer ([`agent::Agent`]) adds what an agent looking at
-//! screenshots needs on top, and the MCP server ([`mcp`]) is built on it.
+//! screenshots needs on top, and the MCP server ([`mcp`]) is built on it, with the
+//! control socket and `tessera` CLI ([`control`]) next to it.
 //!
 //! Apps are started with [`Tessera::spawn`], which reports their exits as events and
 //! lets [`Tessera::app_window`] find their windows.
@@ -30,8 +31,10 @@ mod clients;
 mod clipboard;
 mod commits;
 mod config;
+pub mod control;
 mod decorations;
 mod devices;
+mod driver;
 mod foreign;
 mod handlers;
 mod input;

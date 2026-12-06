@@ -20,6 +20,23 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_BINARY = os.path.join(HERE, "..", "target", "debug", "agent-compositor")
+TESSERA = os.path.join(HERE, "..", "target", "debug", "tessera")
+
+
+def tessera(*args):
+    """Runs the tessera CLI in this directory and returns the completed process
+    (`stdout`, `stderr`, `returncode`), printing what it did."""
+    r = subprocess.run(
+        [TESSERA, *args],
+        check=False,
+        cwd=HERE,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    output = (r.stdout.strip() + " " + r.stderr.strip()).strip()
+    print(f"tessera {' '.join(args)} -> {r.returncode} {output[:500]}")
+    return r
 
 
 class Client:
@@ -37,7 +54,8 @@ class Client:
             cwd=HERE,
         )
         self.next_id = 0
-        self.request(
+        # The server's answer, with its instructions
+        self.initialize = self.request(
             "initialize",
             {
                 "protocolVersion": "2025-06-18",
