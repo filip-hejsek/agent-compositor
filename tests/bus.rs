@@ -1,5 +1,6 @@
-//! The private session bus: started apps reach it, and nothing on it is activated.
-//! Needs `dbus-daemon` and `dbus-send`.
+//! The private session bus: started apps reach it, nothing on it is activated, and
+//! the accessibility bus launcher is on it. Needs `dbus-daemon`, `dbus-send` and
+//! `at-spi-bus-launcher`.
 
 mod common;
 
@@ -64,4 +65,17 @@ fn apps_reach_the_bus_and_nothing_is_activated() {
     ));
     drop(harness);
     assert!(!dir.exists());
+}
+
+#[test]
+fn the_accessibility_bus_is_there_from_the_start() {
+    let mut harness = Harness::with_config(Config {
+        session_bus: true,
+        ..Config::default()
+    });
+    assert!(run(
+        &mut harness,
+        "dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus \
+         org.a11y.Bus.GetAddress",
+    ));
 }

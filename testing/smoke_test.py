@@ -2,7 +2,7 @@
 
 Run from anywhere, after `cargo build` and building gtk-test-app (see README.md):
 
-    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard|scale]...
+    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard|scale|accessibility]...
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
@@ -736,6 +736,50 @@ def test_scale():
         check("large output: zoom on a region", save_image(r, "large-zoom.png"))
 
 
+def element_centre(tree, line_start):
+    """The centre of the bounds on the tree's first line starting with `line_start`."""
+    for line in tree.splitlines():
+        if line.strip().startswith(line_start):
+            x, y, w, h = map(int, re.search(r"\[(-?\d+), (-?\d+), (\d+), (\d+)\]", line).groups())
+            return [x + w // 2, y + h // 2]
+    return None
+
+
+def test_accessibility():
+    log = "accessibility.log"
+    with Client(log=log) as c:
+        wid = c.start_app("./gtk-test-app")["id"]
+        r = c.call("accessibility_tree", window_id=wid)
+        tree = texts(r)[0]
+        check(
+            "GTK 3: tree with the button's bounds",
+            'push button "Click me" [0, 69, 400, 34]' in tree,
+        )
+        check("GTK 3: rows out of view are left out", '"Row 6"' in tree and '"Row 7"' not in tree)
+        # The tree's bounds work without taking a screenshot first
+        r = c.call("left_click", window_id=wid, coordinate=element_centre(tree, 'push button "Click me"'))
+        with open(log) as f:
+            check("GTK 3: click at the button's centre", not r.get("isError") and "APP button clicked 1" in f.read())
+
+        r = c.call("start_app", program="./chromium.sh", args=["--force-renderer-accessibility"])
+        cid = r["structuredContent"]["window"]["id"]
+        r = c.call("accessibility_tree", window_id=cid)
+        tree = texts(r)[0]
+        check("Chromium: tree with the page", 'document web "ready"' in tree and "entry [8, 31, " in tree)
+        c.call("left_click", window_id=cid, coordinate=element_centre(tree, "entry"))
+        c.call("type", window_id=cid, text="tree")
+        r = c.call("accessibility_tree", window_id=cid)
+        check("Chromium: entry value", 'entry [8, 31, 308, 24] value="tree" focused' in texts(r)[0])
+
+    with Client(log="accessibility-scale.log", args=["--scale", "2"]) as c:
+        wid = c.start_app("./gtk-test-app")["id"]
+        r = c.call("accessibility_tree", window_id=wid)
+        check(
+            "scale 2: bounds in screenshot pixels",
+            'push button "Click me" [0, 138, 800, 68]' in texts(r)[0],
+        )
+
+
 TESTS = {
     "start_app": test_start_app,
     "gtk": test_gtk,
@@ -746,6 +790,7 @@ TESTS = {
     "batch": test_batch,
     "clipboard": test_clipboard,
     "scale": test_scale,
+    "accessibility": test_accessibility,
 }
 
 for name in sys.argv[1:] or TESTS:

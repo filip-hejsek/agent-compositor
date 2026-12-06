@@ -51,7 +51,8 @@ with Client(log="run.log") as c:
 ## Pitfalls
 
 - The compositor gives apps a private D-Bus session bus, so `dbus-daemon` must be
-  installed.
+  installed, and `at-spi-bus-launcher` (at-spi2-core) for `accessibility_tree`. On
+  Ubuntu the latter is in `/usr/libexec`.
 - `XDG_RUNTIME_DIR` must be short: the Wayland socket path inside it has to fit in a
   Unix socket address (about 107 bytes).
 - GTK loads icons (SVG) through glycin, which runs its loaders in a bwrap sandbox.

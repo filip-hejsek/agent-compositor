@@ -24,6 +24,7 @@
 
 #![allow(irrefutable_let_patterns)]
 
+pub mod accessibility;
 pub mod agent;
 mod apps;
 mod bus;

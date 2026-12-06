@@ -4,10 +4,6 @@ Plans and open questions. Decisions already made are in
 [DECISIONS.md](DECISIONS.md), known bugs in [BUGS.md](BUGS.md). Larger planned work
 has detailed instructions in [tasks/](tasks/README.md).
 
-## Tasks
-
-9. [Accessibility tree (spike)](tasks/09-accessibility-tree.md)
-
 ## Core API for testing
 
 The split between Tessera and the agent layer is done (see DECISIONS.md); the core
@@ -49,6 +45,22 @@ the agent layer. Next candidates:
   it would need to wait for the client to handle the keys first.
 - An agent interface (MCP tools) for text input: which kind of field is focused,
   and committing or composing text as an input method.
+
+## Accessibility
+
+The `accessibility_tree` tool is a prototype from the task 09 spike (see
+DECISIONS.md). Follow-ups:
+
+- Check GTK 4 bounds with a newer GTK (4.16+), Qt and Firefox, and Electron apps.
+- A hint when a Chromium window has no page content (started without
+  `--force-renderer-accessibility`); today the tree just has no document.
+- Combo boxes show no selected value (Chromium's `<select>`); read it from the
+  child menu or the `Value`/`Text` interface.
+- Popups (menus) are separate surfaces; check that their elements' bounds map to the
+  screenshot, which includes popups.
+- Maybe `click_element` through `Action.DoAction`, if bounds prove unreliable.
+- Filters (only interactive elements, a subtree, a depth limit) if trees of real
+  apps get too big. `MAX_ELEMENTS` (3000) caps what is read.
 
 ## MCP server
 

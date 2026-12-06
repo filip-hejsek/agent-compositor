@@ -291,9 +291,11 @@ impl Tessera {
                     std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
                 let mut name = socket_name.clone();
                 name.push(".bus");
-                crate::bus::SessionBus::start(runtime_dir.join(name))
+                let mut bus = crate::bus::SessionBus::start(runtime_dir.join(name))
                     .inspect_err(|err| tracing::warn!("no D-Bus session bus for apps: {err}"))
-                    .ok()
+                    .ok()?;
+                crate::accessibility::start_bus_launcher(&mut bus);
+                Some(bus)
             })
             .flatten();
 
@@ -432,12 +434,19 @@ impl Tessera {
     /// A command for starting `program` as a client of this compositor, with
     /// [`Tessera::spawn`].
     ///
-    /// With a session bus ([`Config::session_bus`]), it connects to that bus.
+    /// With a session bus ([`Config::session_bus`]), it connects to that bus, and
+    /// accessibility is turned on for toolkits that need to be asked (Chromium and
+    /// Electron also need `--force-renderer-accessibility` for web content).
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command.env("WAYLAND_DISPLAY", &self.socket_name);
         if let Some(bus) = &self.session_bus {
-            command.env("DBUS_SESSION_BUS_ADDRESS", bus.address());
+            command
+                .env("DBUS_SESSION_BUS_ADDRESS", bus.address())
+                .env("ACCESSIBILITY_ENABLED", "1")
+                .env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1")
+                .env_remove("AT_SPI_BUS_ADDRESS")
+                .env_remove("NO_AT_BRIDGE");
         }
         command
     }

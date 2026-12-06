@@ -45,6 +45,7 @@ use tokio::sync::oneshot;
 
 use crate::{
     ClipboardError, Commits, Config, Event, MouseButton, Screenshot, Selection, Tessera, WindowId,
+    accessibility::{self, AccessibilityError},
     agent::{Agent, ImageLimits},
 };
 
@@ -70,7 +71,8 @@ the effect. Pass screenshot: true to start_app or an input tool to get the \
 screenshot in the same call. The window you act on gets keyboard \
 focus, and keys go to whatever has focus inside it. Keyboard shortcuts are often \
 more reliable than the mouse, for example for dropdowns and scrolling. For short \
-sequences, such as click, type and key Return, use run_actions. Use zoom \
+sequences, such as click, type and key Return, use run_actions. To find \
+controls and read text without an image, use accessibility_tree. Use zoom \
 to read small text. To move text in or out of apps, use set_clipboard and \
 get_clipboard with ctrl+v and ctrl+c. To see what many windows show at once, for example after an \
 app opened several, use preview_windows. Results end with notes about windows \
@@ -810,6 +812,47 @@ impl Server {
             )));
         }
         Ok(CallToolResult::success(content))
+    }
+
+    /// Lists a window's visible controls and text from its accessibility tree, one
+    /// element per line, indented under its parent: role, name in quotes, bounds
+    /// [x, y, width, height] in the pixel space of the window's screenshot, text field
+    /// value, and states such as focused, checked or disabled. To click an element,
+    /// click the centre of its bounds. Cheaper than a screenshot for finding controls
+    /// and reading text, but it can miss custom-drawn content, and some apps report
+    /// wrong bounds, so check with a screenshot when a click has no effect. Chromium
+    /// and Electron apps must be started with --force-renderer-accessibility.
+    #[tool(annotations(read_only_hint = true))]
+    async fn accessibility_tree(
+        &self,
+        Parameters(params): Parameters<WindowParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = WindowId(params.window_id);
+        let (target, bus) = self
+            .run(move |state| {
+                let bus = state.tessera().session_bus_address().map(str::to_owned);
+                (state.accessibility_target(id), bus)
+            })
+            .await?;
+        let Some(target) = target else {
+            return Ok(tool_error(format!("no window {id} with content")));
+        };
+        let Some(bus) = bus else {
+            return Ok(tool_error(AccessibilityError::NoBus.to_string()));
+        };
+        let Some(pid) = target.pid else {
+            return Ok(tool_error("the window's process is unknown"));
+        };
+        let tree = async {
+            let connection = accessibility::connect(&bus).await?;
+            accessibility::window_tree(&connection, pid, target.title.as_deref()).await
+        };
+        match tree.await {
+            Ok(tree) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                target.format(&tree),
+            )])),
+            Err(err) => Ok(tool_error(err.to_string())),
+        }
     }
 
     /// Asks a window to close, as its close button would. The app may close it, ask

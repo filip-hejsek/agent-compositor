@@ -24,12 +24,14 @@ use smithay::utils::{Logical, Physical, Rectangle, Size};
 
 use crate::{Screenshot, ScreenshotError, Tessera, WindowError, WindowId};
 
+mod accessibility;
 mod input;
 mod limits;
 mod preview;
 mod resample;
 mod zoom;
 
+pub use accessibility::AccessibilityTarget;
 pub use input::InputError;
 pub use limits::ImageLimits;
 pub use preview::{PREVIEW_SIZE, Preview};

@@ -575,6 +575,52 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   activation, if something needs it later, would be dbus-broker with the compositor
   as its controller (launcher), which then starts the services itself.
 
+## Accessibility
+
+- The compositor starts `at-spi-bus-launcher` on the session bus (under
+  `proctree`) right after the bus, and waits until it owns `org.a11y.Bus`, since
+  GTK 3 looks for it only once, when it starts. The launcher starts the
+  accessibility bus and registry when first asked for its address.
+- `accessibility_tree` reads a window's AT-SPI tree over that bus, with `zbus`
+  (plain method calls, no `atspi` crate: about ten calls are needed). The app is
+  found by the window's client PID (`GetConnectionUnixProcessID` on the
+  accessibility bus), the window among the app's frames by name, which toolkits set
+  to the title, or as the app's only frame. Chromium's windows of one profile are
+  one process and one application with a frame per window; titles told them apart.
+- What works (GTK 3.24, GTK 4.14, Chrome for Testing 158, checked by comparing with
+  screenshots):
+  - GTK 3 and GTK 4 register on their own. Chromium needs `ACCESSIBILITY_ENABLED=1`
+    (or the bus's `IsEnabled` set) to register at all, which `Tessera::command`
+    sets, and `--force-renderer-accessibility` for the page's content (without it
+    only the frame shows; `ScreenReaderEnabled` didn't help), which the agent has
+    to pass. `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` is set for Qt; not tested.
+  - Window coordinates (`ATSPI_COORD_TYPE_WINDOW`) are relative to the surface,
+    shadows included, in GTK 3 and Chromium, and to the window geometry in GTK 4.
+    The tool tells them apart by whether the frame's size is the geometry's, then
+    converts to screenshot pixels. GTK 3 and Chromium bounds match the screenshots
+    exactly, also at scale 2. GTK 4.14 gets x wrong for widgets in a box (offsets
+    of 4 to 17 pixels, widths too wide), so its bounds are only roughly right; not
+    checked with newer GTK 4.
+  - Only elements in the `showing` state are read, which leaves out rows scrolled
+    out of view, closed menus and Chromium's hidden browser UI (409 elements in the
+    test page's window, 78 showing). The text format then drops unnamed containers
+    (lifting their children), labels repeating their parent's name, and unnamed
+    leaves that can't be focused. Sizes: GTK test app 14 lines (about 150 tokens),
+    the Chromium test page 25 lines, a rustdoc page about 45 lines (about 500
+    tokens), far less than a screenshot. Reading takes 10 to 30 ms.
+  - Roles are libatspi's names, from `GetRole`, since toolkits' own `GetRoleName`
+    differ (GTK 4 uses ARIA names such as `button`, and `application` for its frame).
+  - Bounds come in the pixel space of the window's last screenshot if it is still
+    valid, and otherwise of the screenshot it would get now, which is then recorded
+    as if taken, so input tools accept the tree's coordinates without a screenshot.
+- Actions (`Action.DoAction`) work: GTK 3 and GTK 4 buttons (`click`), Chromium
+  buttons (`press`). GTK 4.14 check boxes have no action. Not exposed as a tool:
+  clicking the centre of an element's bounds works as well where bounds are right,
+  and goes through real input (focus, pointer, settling, event notes), while
+  actions bypass the compositor and work on elements that are covered. Text values
+  of `text` and `entry` elements are read (up to 200 characters); password fields
+  have their own role and are never read.
+
 ## stdin driver
 
 - Kept as `examples/stdin.rs` for debugging, once the MCP server became the main

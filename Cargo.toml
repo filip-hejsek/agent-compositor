@@ -19,6 +19,7 @@ default-members = [".", "proctree"]
 
 [dependencies]
 base64 = "0.23.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 libc = "0.2.191"
 png = "0.18.1"
 proctree = { path = "proctree" }
@@ -29,6 +30,7 @@ serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
+zbus = { version = "6.6.0", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 wayland-client = "0.31.15"

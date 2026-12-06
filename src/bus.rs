@@ -10,15 +10,23 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, BufRead, BufReader},
-    os::{fd::OwnedFd, unix::ffi::OsStrExt},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use proctree::{Command, Stdio, Supervisor, Tree};
 
-/// A `dbus-daemon` that runs as long as this value lives.
+/// A `dbus-daemon`, and the services started on it, which run as long as this value
+/// lives.
 pub(crate) struct SessionBus {
+    supervisor: Supervisor,
     daemon: Tree,
+    /// Services started on the bus, terminated before the daemon.
+    services: Vec<Tree>,
     /// Holds the socket and the configuration.
     dir: PathBuf,
     address: String,
@@ -32,7 +40,9 @@ impl SessionBus {
         let mut supervisor = Supervisor::new();
         match start_daemon(&mut supervisor, &dir) {
             Ok((daemon, address)) => Ok(Self {
+                supervisor,
                 daemon,
+                services: Vec::new(),
                 dir,
                 address,
             }),
@@ -49,9 +59,64 @@ impl SessionBus {
     }
 }
 
+impl SessionBus {
+    /// Starts a service on the bus, which runs until the bus stops, and waits until
+    /// it owns `name`, so that apps started later find it.
+    pub(crate) fn start_service(&mut self, command: &mut Command, name: &str) -> io::Result<()> {
+        // stdout may be the driver's connection (the MCP server's)
+        let stderr = io::stderr().as_fd().try_clone_to_owned()?;
+        command
+            .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
+            .stdin(Stdio::Null)
+            .stdout(Stdio::Fd(stderr));
+        let tree = self.supervisor.spawn(command)?;
+        self.services.push(tree);
+        wait_for_name(&self.address, name, Duration::from_secs(5))
+    }
+}
+
+/// Waits until a name on the bus at `address` has an owner.
+fn wait_for_name(address: &str, name: &str, timeout: Duration) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let connection = zbus::connection::Builder::address(address)
+            .build()
+            .await
+            .map_err(io::Error::other)?;
+        let start = Instant::now();
+        loop {
+            let reply = connection
+                .call_method(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    Some("org.freedesktop.DBus"),
+                    "NameHasOwner",
+                    &(name,),
+                )
+                .await
+                .map_err(io::Error::other)?;
+            let owned: bool = reply.body().deserialize().map_err(io::Error::other)?;
+            if owned {
+                return Ok(());
+            }
+            if start.elapsed() > timeout {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("nothing owns {name} on the session bus"),
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+}
+
 impl Drop for SessionBus {
-    /// Stops the daemon, without waiting: its shim terminates it.
+    /// Stops the services and the daemon, without waiting: their shims terminate
+    /// them.
     fn drop(&mut self) {
+        self.services.clear();
         let _ = self.daemon.kill();
         let _ = fs::remove_dir_all(&self.dir);
     }

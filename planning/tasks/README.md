@@ -9,15 +9,13 @@ use"), which adapts Anthropic's computer use tool (`computer_toolset_20260801`) 
 windows instead of one global screen. The basic input tools are done; these tasks
 cover the rest. Each task restates what it needs from the proposal.
 
-| Task | Depends on | Size |
-| --- | --- | --- |
-| [09 Accessibility tree (spike)](09-accessibility-tree.md) | | L, research |
+There are no open tasks.
 
 (Task 01, waiting for apps to settle after actions, task 02, the remaining input
 tools, task 03, `zoom`, task 04, window info and management, task 05, window and app
 events, task 06, `run_actions` batches, task 07, the clipboard, task 08,
-configurable output and screenshot limits, and task 10, the core API for testing,
-are done.)
+configurable output and screenshot limits, task 09, the accessibility tree spike,
+and task 10, the core API for testing, are done.)
 
 Not planned:
 
