@@ -48,8 +48,9 @@ pub use standalone::run_standalone;
 
 use protocol::{
     AppEntry, BufferEntry, ClientEntry, CommitEntry, DamageEntry, EventInfo, EventsArgs, ExitInfo,
-    LogsArgs, LogsResult, OutputEntry, Request, Response, RunArgs, RunResult, ScreenshotArgs,
-    ScreenshotResult, Stream, ViewportEntry, WaitFor, WaitWindowArgs, WindowEntry,
+    ImeRequest, LogsArgs, LogsResult, MouseRequest, OutputEntry, Request, Response, RunArgs,
+    RunResult, ScreenshotArgs, ScreenshotResult, Stream, TouchRequest, ViewportEntry, WaitFor,
+    WaitWindowArgs, WindowEntry, WindowRequest,
 };
 
 /// The environment variable that gives the CLI the socket's path. Apps started in the
@@ -216,30 +217,42 @@ async fn execute(request: Request, driver: &Driver, write: &mut OwnedWriteHalf) 
         Request::Logs(args) => logs(driver, args, write).await,
         Request::Screenshot(args) => screenshot(driver, args).await,
         Request::Events(args) => events(driver, args, write).await,
-        Request::Close(args) => input::close(driver, args).await,
-        Request::Resize(args) => input::resize(driver, args).await,
-        Request::DismissPopups(args) => input::dismiss_popups(driver, args).await,
-        Request::Focus(args) => input::focus(driver, args.window).await,
+        Request::Window(request) => match request {
+            WindowRequest::Close(args) => input::close(driver, args).await,
+            WindowRequest::Resize(args) => input::resize(driver, args).await,
+            WindowRequest::Focus(args) => input::focus(driver, args.window).await,
+            WindowRequest::DismissPopups(args) => input::dismiss_popups(driver, args).await,
+            WindowRequest::Decorations(args) => input::decorations(driver, args).await,
+        },
         Request::Click(args) => input::click(driver, args).await,
         Request::Move(args) => input::pointer_move(driver, args).await,
         Request::Drag(args) => input::drag(driver, args).await,
-        Request::MouseDown(args) => input::mouse_button(driver, args, ButtonState::Pressed).await,
-        Request::MouseUp(args) => input::mouse_button(driver, args, ButtonState::Released).await,
         Request::Scroll(args) => input::scroll(driver, args).await,
-        Request::Touch(args) => input::touch(driver, args).await,
-        Request::Tap(args) => input::tap(driver, args).await,
-        Request::Swipe(args) => input::swipe(driver, args).await,
-        Request::TouchCancel => input::touch_cancel(driver).await,
-        Request::Gesture(request) => input::gesture(driver, request).await,
+        Request::Mouse(request) => match request {
+            MouseRequest::Down(args) => {
+                input::mouse_button(driver, args, ButtonState::Pressed).await
+            }
+            MouseRequest::Up(args) => {
+                input::mouse_button(driver, args, ButtonState::Released).await
+            }
+            MouseRequest::Position(args) => input::pointer(driver, args).await,
+        },
+        Request::PointerGesture(request) => input::gesture(driver, request).await,
+        Request::Touch(request) => match request {
+            TouchRequest::Tap(args) => input::tap(driver, args).await,
+            TouchRequest::Swipe(args) => input::swipe(driver, args).await,
+            TouchRequest::Points(args) => input::touch(driver, args).await,
+            TouchRequest::Cancel => input::touch_cancel(driver).await,
+        },
         Request::Device(request) => input::device(driver, request).await,
-        Request::Preedit(args) => input::preedit(driver, args).await,
-        Request::TextInput(args) => input::text_input(driver, args).await,
-        Request::Decorations(args) => input::decorations(driver, args).await,
         Request::Type(args) => input::text(driver, args, false).await,
-        Request::Insert(args) => input::text(driver, args, true).await,
+        Request::Key(args) if args.hold.is_some() => input::hold_key(driver, args).await,
         Request::Key(args) => input::key(driver, args).await,
-        Request::HoldKey(args) => input::hold_key(driver, args).await,
-        Request::Pointer(args) => input::pointer(driver, args).await,
+        Request::Ime(request) => match request {
+            ImeRequest::Insert(args) => input::text(driver, args, true).await,
+            ImeRequest::Preedit(args) => input::preedit(driver, args).await,
+            ImeRequest::Status(args) => input::text_input(driver, args).await,
+        },
         Request::Clipboard(request) => input::clipboard(driver, request).await,
         Request::Wait(WaitFor::Window(args)) => wait_window(driver, args).await,
         Request::Wait(WaitFor::Idle(args)) => {

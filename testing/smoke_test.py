@@ -407,7 +407,7 @@ def test_windows():
         c.call("key", window_id=chromium, text="Escape")
         check("popup closed", info(chromium)["size"] == [500, 60])
         c.call("left_click", window_id=chromium, coordinate=[433, 42])
-        r = tessera("dismiss-popups", str(chromium))
+        r = tessera("window", "dismiss-popups", str(chromium))
         check(
             "dismiss-popups closes Chromium's popup",
             r.stdout.strip() == "dismissed=1" and not info(chromium)["has_popups"],
@@ -843,12 +843,12 @@ def test_cli():
         app_lines()
         r = tessera("click", w, "--at", "200,85")
         check("click", r.returncode == 0 and "APP button clicked 1" in app_lines())
-        r = tessera("pointer", w)
+        r = tessera("mouse", "position", w)
         check("pointer", r.stdout.strip().startswith("x=200 y=85"))
         tessera("click", w, "--at", "200,47")
         tessera("type", w, "ab")
         r = tessera("key", w, "Left", "Left")
-        tessera("insert", w, "插入")
+        tessera("ime", "insert", w, "插入")
         check("type, key, insert", 'APP entry "插入ab"' in app_lines())
         subprocess.run(
             [TESSERA, "type", w], input="cd", text=True, cwd=HERE, check=False
@@ -886,7 +886,15 @@ def test_cli():
 
         gestures()
         tessera(
-            "gesture", "swipe", w, "--at", "200,200", "--by", "30,-10", "--steps", "2"
+            "pointer-gesture",
+            "swipe",
+            w,
+            "--at",
+            "200,200",
+            "--by",
+            "30,-10",
+            "--steps",
+            "2",
         )
         check(
             "gesture swipe",
@@ -899,10 +907,12 @@ def test_cli():
             ],
         )
         pinch = ["--steps", "2", "--scale", "0.5", "--rotate", "-30", "--no-end"]
-        tessera("gesture", "pinch", w, *pinch)
-        r = tessera("gesture", "swipe", w)
+        tessera("pointer-gesture", "pinch", w, *pinch)
+        r = tessera("pointer-gesture", "swipe", w)
         check("one gesture at a time", "pinch gesture is in progress" in r.stderr)
-        tessera("gesture", "pinch", w, "--steps", "1", "--scale", "2", "--cancel")
+        tessera(
+            "pointer-gesture", "pinch", w, "--steps", "1", "--scale", "2", "--cancel"
+        )
         lines = gestures()
         check(
             "gesture pinch goes on and is cancelled",
@@ -911,26 +921,26 @@ def test_cli():
             + ["1.00 turn=0.0", "1.00 turn=0.0"]
             and lines[-1].startswith("APP pinch cancel "),
         )
-        r = tessera("gesture", "hold", w, "--seconds", "0.1")
+        r = tessera("pointer-gesture", "hold", w, "--seconds", "0.1")
         check("gesture hold", r.returncode == 0 and gestures() == [])
 
         # Touch and text input
         r = tessera("device", "list")
         check("device list", r.stdout.split() == ["pointer", "keyboard"])
-        r = tessera("tap", w, "--at", "200,85")
+        r = tessera("touch", "tap", w, "--at", "200,85")
         check("tap needs a touchscreen", "no touch" in r.stderr)
         tessera("device", "add", "touch")
-        tessera("tap", w, "--at", "200,85")
+        tessera("touch", "tap", w, "--at", "200,85")
         check("tap", "APP button clicked 2" in app_lines())
-        tessera("tap", w, "--at", "200,47")
-        r = tessera("text-input", w)
+        tessera("touch", "tap", w, "--at", "200,47")
+        r = tessera("ime", "status", w)
         check("text-input", r.stdout.strip() == f"window={w} purpose=normal")
         tessera("key", w, "ctrl+a", "Delete")
         app_lines()
-        tessera("preedit", w, "ni")
+        tessera("ime", "preedit", w, "ni")
         tessera("screenshot", w, "-o", os.path.abspath("cli-preedit.png"))
         check("preedit doesn't change the text", app_lines() == [])
-        tessera("insert", w, "你")
+        tessera("ime", "insert", w, "你")
         check("insert replaces the preedit", app_lines() == ['APP entry "你"'])
         tessera("device", "remove", "touch")
 
@@ -953,14 +963,14 @@ def test_cli():
         check("an unknown screenshot is an error", r.returncode == 1)
         r = tessera("click", w, "--at", "400,85")
         check("a position outside the window is an error", "outside" in r.stderr)
-        r = tessera("mouse-up", w)
+        r = tessera("mouse", "up", w)
         check("mouse-up without mouse-down is an error", r.returncode == 1)
         tessera("click", w, "--at", "20,13")
-        r = tessera("dismiss-popups", w)
+        r = tessera("window", "dismiss-popups", w)
         check("dismiss-popups closes the menu", r.stdout.strip() == "dismissed=1")
         r = tessera("windows")
         check("no popups after dismiss-popups", " popups" not in r.stdout)
-        r = tessera("resize", w, "500x350")
+        r = tessera("window", "resize", w, "500x350")
         check("resize", r.stdout.strip() == "size=500x350")
         r = tessera("click", w, "--at", "10,10", "--screenshot", "1")
         check("a screenshot before a resize is stale", "resized" in r.stderr)
@@ -977,7 +987,7 @@ def test_cli():
         check("wait window --new waits for a new one", out.startswith(f"id={second} "))
         c.call("close_window", window_id=second)
 
-        r = tessera("close", str(wid))
+        r = tessera("window", "close", str(wid))
         check("close", r.stdout.strip() == "closed")
         r = tessera("wait", "closed", str(wid))
         check("wait closed", r.returncode == 0)
@@ -1030,7 +1040,7 @@ def test_cli():
         )
         tessera("click", w, "--at", "200,85")
         check("scale 2: click in logical pixels", "APP button clicked 2" in app_lines())
-        r = tessera("pointer", w, "--screenshot", shot)
+        r = tessera("mouse", "position", w, "--screenshot", shot)
         check(
             "scale 2: pointer in screenshot pixels", r.stdout.startswith("x=400 y=170")
         )
@@ -1045,16 +1055,16 @@ def test_cli_chromium():
         w = re.search(r"window=(\d+)", r.stdout)[1]
         # Without a title bar and shadows: the size asked for
         check("Chromium takes server-side decorations", " size=700x500" in r.stdout)
-        r = tessera("decorations", w)
+        r = tessera("window", "decorations", w)
         check("decorations", r.stdout.strip() == "server")
 
         def title():
             windows = json.loads(tessera("--json", "windows").stdout)
             return next(window["title"] for window in windows if str(window["id"]) == w)
 
-        tessera("swipe", w, "--from", "200,200", "--to", "200,100")
+        tessera("touch", "swipe", w, "--from", "200,200", "--to", "200,100")
         check("swipe scrolls the list", "scroll=" in title())
-        tessera("tap", w, "--at", "358,18")
+        tessera("touch", "tap", w, "--at", "358,18")
         check("tap", "btn1" in title())
 
         # Touchpad gestures: resting fingers stop kinetic scrolling, pinches zoom
@@ -1068,19 +1078,19 @@ def test_cli_chromium():
             "scroll", w, "down", *finger, "--pixels", "40", "--steps", "8", "--no-wait"
         )
         time.sleep(0.05)
-        tessera("gesture", "hold", w, "--seconds", "0.1")
+        tessera("pointer-gesture", "hold", w, "--seconds", "0.1")
         stopped = scroll_top()
         time.sleep(0.5)
         check(
             f"a hold stops kinetic scrolling (at {stopped})",
             0 < stopped < 1600 and scroll_top() == stopped,
         )
-        tessera("gesture", "pinch", w, "--at", "200,200", "--scale", "2")
+        tessera("pointer-gesture", "pinch", w, "--at", "200,200", "--scale", "2")
         check("a pinch zooms", title().endswith("zoom=2.00"))
-        tessera("gesture", "pinch", w, "--scale", "0.5")
+        tessera("pointer-gesture", "pinch", w, "--scale", "0.5")
         check("and back", title().endswith("zoom=1.00"))
         # Chromium keeps the mode it started with
-        r = tessera("decorations", w, "client")
+        r = tessera("window", "decorations", w, "client")
         check("decorations sets the mode", r.stdout.strip() == "client")
 
 

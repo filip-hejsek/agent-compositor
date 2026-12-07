@@ -25,10 +25,10 @@ use crate::{
 use super::protocol::{
     At, Button, ButtonArgs, ClickArgs, ClipboardRequest, ClipboardResult, CloseArgs, CloseResult,
     DecorationsArgs, DecorationsChoice, DecorationsResult, Device, DeviceRequest, Direction,
-    DismissPopupsArgs, DismissPopupsResult, DragArgs, GestureArgs, GestureRequest, HoldKeyArgs,
-    KeyArgs, MoveArgs, PointerArgs, PointerResult, PreeditArgs, ResizeArgs, ResizeResult,
-    ScrollArgs, ScrollSourceArg, SwipeArgs, TapArgs, TextArgs, TextInputArgs, TextInputResult,
-    TouchArgs, TouchChangeArg,
+    DismissPopupsArgs, DismissPopupsResult, DragArgs, GestureArgs, KeyArgs, MoveArgs, PointerArgs,
+    PointerGestureRequest, PointerResult, PreeditArgs, ResizeArgs, ResizeResult, ScrollArgs,
+    ScrollSourceArg, SwipeArgs, TapArgs, TextArgs, TextInputArgs, TextInputResult, TouchArgs,
+    TouchChangeArg,
 };
 
 /// The most text `clipboard get` returns, and how long it waits for the app that
@@ -291,13 +291,13 @@ pub(super) async fn touch_cancel(driver: &Driver) -> Outcome {
 /// The most fingers a gesture takes.
 const MAX_FINGERS: u32 = 10;
 
-pub(super) async fn gesture(driver: &Driver, request: GestureRequest) -> Outcome {
+pub(super) async fn gesture(driver: &Driver, request: PointerGestureRequest) -> Outcome {
     let point = |by: Option<[f64; 2]>| {
         let [x, y] = by.unwrap_or_default();
         Point::<f64, Logical>::from((x, y))
     };
     let (args, style) = match request {
-        GestureRequest::Swipe(args) => {
+        PointerGestureRequest::Swipe(args) => {
             let style = GestureStyle {
                 delta: point(args.by),
                 steps: repeat("--steps", args.steps)?,
@@ -305,7 +305,7 @@ pub(super) async fn gesture(driver: &Driver, request: GestureRequest) -> Outcome
             };
             (args.gesture, style)
         }
-        GestureRequest::Pinch(args) => {
+        PointerGestureRequest::Pinch(args) => {
             if !(args.scale.is_finite() && args.scale > 0.0) {
                 return Err("--scale must be more than 0".into());
             }
@@ -321,7 +321,7 @@ pub(super) async fn gesture(driver: &Driver, request: GestureRequest) -> Outcome
             };
             (args.gesture, style)
         }
-        GestureRequest::Hold(args) => {
+        PointerGestureRequest::Hold(args) => {
             let style = GestureStyle {
                 wait: seconds(args.seconds)?,
                 ..GestureStyle::new(GestureKind::Hold)
@@ -395,7 +395,7 @@ pub(super) async fn device(driver: &Driver, request: DeviceRequest) -> Outcome {
     }
 }
 
-/// `type`, or `insert` if `insert` is set.
+/// `type`, or `ime insert` if `insert` is set.
 pub(super) async fn text(driver: &Driver, args: TextArgs, insert: bool) -> Outcome {
     let window = WindowId(args.window);
     // The CLI reads stdin when the text is omitted
@@ -548,14 +548,17 @@ pub(super) async fn key(driver: &Driver, args: KeyArgs) -> Outcome {
     perform(driver, input, args.settle.no_wait).await
 }
 
-pub(super) async fn hold_key(driver: &Driver, args: HoldKeyArgs) -> Outcome {
-    let duration = seconds(args.seconds)?;
+/// `key --hold`.
+pub(super) async fn hold_key(driver: &Driver, args: KeyArgs) -> Outcome {
+    let [combo] =
+        <[String; 1]>::try_from(args.keys).map_err(|_| "--hold takes one key or combination")?;
+    let duration = seconds(args.hold.unwrap_or_default())?;
     if duration.is_zero() {
-        return Err("the time must be more than 0 seconds".into());
+        return Err("--hold must be more than 0 seconds".into());
     }
     let input = Input::HoldKey {
         window: WindowId(args.window),
-        combo: args.keys,
+        combo,
         duration,
     };
     perform(driver, input, args.settle.no_wait).await

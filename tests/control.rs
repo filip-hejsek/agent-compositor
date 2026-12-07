@@ -199,8 +199,13 @@ fn cli() {
     assert!(error.contains("no window with ID 1"), "{error}");
     assert!(
         server
-            .fails(&["hold-key", "1", "shift", "0"])
+            .fails(&["key", "1", "shift", "--hold", "0"])
             .contains("more than 0")
+    );
+    assert!(
+        server
+            .fails(&["key", "1", "a", "b", "--hold", "1"])
+            .contains("one key")
     );
     assert!(
         server
@@ -211,14 +216,14 @@ fn cli() {
         &["click", "1", "--screenshot", "2"][..],
         &["click", "1", "--at", "1"],
         &["key", "1"],
-        &["resize", "1", "100"],
+        &["window", "resize", "1", "100"],
         &["scroll", "1", "sideways"],
     ] {
         assert_eq!(server.cli(args).status.code(), Some(2), "tessera {args:?}");
     }
     // Devices, touch and text input
     assert_eq!(server.ok(&["device", "list"]), "pointer\nkeyboard\n");
-    let error = server.fails(&["tap", "1", "--at", "1,1"]);
+    let error = server.fails(&["touch", "tap", "1", "--at", "1,1"]);
     assert!(error.contains("no window with ID 1"), "{error}");
     server.ok(&["device", "add", "touch"]);
     server.ok(&["device", "remove", "pointer"]);
@@ -226,37 +231,41 @@ fn cli() {
         server.ok(&["--json", "device", "list"]),
         "[\"keyboard\",\"touch\"]\n"
     );
-    server.ok(&["touch-cancel"]);
+    server.ok(&["touch", "cancel"]);
     server.ok(&["device", "remove", "touch"]);
-    assert!(server.fails(&["touch-cancel"]).contains("no touch"));
+    assert!(server.fails(&["touch", "cancel"]).contains("no touch"));
     server.ok(&["device", "add", "pointer"]);
-    assert_eq!(server.ok(&["text-input"]), "none\n");
-    assert_eq!(server.ok(&["--json", "text-input"]), "");
+    assert_eq!(server.ok(&["ime", "status"]), "none\n");
+    assert_eq!(server.ok(&["--json", "ime", "status"]), "");
     assert!(
         server
-            .fails(&["decorations", "1", "server"])
+            .fails(&["window", "decorations", "1", "server"])
             .contains("--server-side-decorations")
     );
-    assert!(server.fails(&["decorations", "1"]).contains("no window"));
+    assert!(
+        server
+            .fails(&["window", "decorations", "1"])
+            .contains("no window")
+    );
     assert!(
         server
             .fails(&["scroll", "1", "down", "--pixels", "50"])
             .contains("finger")
     );
     // Touchpad gestures need a window too; bad arguments fail before that
-    let error = server.fails(&["gesture", "pinch", "1", "--scale", "2"]);
+    let error = server.fails(&["pointer-gesture", "pinch", "1", "--scale", "2"]);
     assert!(error.contains("no window with ID 1"), "{error}");
-    let error = server.fails(&["gesture", "pinch", "1", "--scale", "0"]);
+    let error = server.fails(&["pointer-gesture", "pinch", "1", "--scale", "0"]);
     assert!(error.contains("--scale"), "{error}");
-    let error = server.fails(&["gesture", "swipe", "1", "--fingers", "0"]);
+    let error = server.fails(&["pointer-gesture", "swipe", "1", "--fingers", "0"]);
     assert!(error.contains("--fingers"), "{error}");
     for args in [
-        &["gesture", "hold", "1", "--cancel", "--no-end"][..],
-        &["gesture", "swipe", "1", "--by", "1"],
-        &["gesture", "rotate", "1"],
-        &["touch", "1", "down:1"],
-        &["touch", "1"],
-        &["preedit", "1", "ab", "--cursor", "1", "--no-cursor"],
+        &["pointer-gesture", "hold", "1", "--cancel", "--no-end"][..],
+        &["pointer-gesture", "swipe", "1", "--by", "1"],
+        &["pointer-gesture", "rotate", "1"],
+        &["touch", "points", "1", "down:1"],
+        &["touch", "points", "1"],
+        &["ime", "preedit", "1", "ab", "--cursor", "1", "--no-cursor"],
         &["scroll", "1", "down", "--source", "sideways"],
     ] {
         assert_eq!(server.cli(args).status.code(), Some(2), "tessera {args:?}");

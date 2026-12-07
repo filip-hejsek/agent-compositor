@@ -665,6 +665,16 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   shows them all). Sockets whose process is gone are removed. A shell sandboxed
   apart from the MCP server, unable to reach the socket, is unsupported: the server
   runs arbitrary programs anyway.
+- Commands: the frequent short verbs are top-level (`windows`, `run`, `apps`,
+  `logs`, `screenshot`, `click`, `move`, `drag`, `scroll`, `type`, `key`,
+  `events`), and families or rarer commands go under a noun (`window`, `mouse`,
+  `pointer-gesture`, `touch`, `device`, `ime`, `clipboard`, `wait`), as nested
+  enums tagged `do` in the JSON (`gesture` and `for` for the older two). Touchpad
+  gestures are `pointer-gesture`, after Wayland's protocol, so touchscreen
+  gestures can join `touch`. Holding a key is `key --hold`. Rejected: one flat list
+  with sections in the help (clap has no subcommand sections, and clashes such as
+  `swipe` and `gesture swipe` remain), and every command under a noun (longer
+  commands in every agent call).
 - `tessera` is a second binary of the package (`src/bin/tessera.rs`), so the
   instructions can name it by path. It uses clap; the server's options stay
   hand-parsed.
@@ -680,20 +690,20 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   screenshot (`--screenshot ID`, the ID `screenshot` prints), never the window's
   latest screenshot implicitly. Screenshots therefore get IDs; MCP screenshots
   don't, to keep their text as it is.
-- The input commands (`click`, `move`, `drag`, `mouse-down`/`mouse-up`, `scroll`,
-  `type`, `insert`, `key`, `hold-key`) go through the same `Input` as the MCP tools,
+- The input commands (`click`, `move`, `drag`, `mouse down`/`mouse up`, `scroll`,
+  `type`, `ime insert`, `key`, `key --hold`) go through the same `Input` as the MCP tools,
   with the agent layer's checks (held buttons and keys, released buttons), and
   settle like them unless `--no-wait`. They take positions as `--at X,Y` (`--from`,
   `--to` for `drag`), optional where the MCP tools' are, so a missing position always
   means "where the pointer last was". Beyond the MCP tools: any button for clicks,
-  drags and `mouse-down`, `--count`, `--steps`, and several key combinations in turn
-  (`key 3 ctrl+a Delete`). Text for `type`, `insert` and `clipboard set` comes from
-  stdin when omitted, exactly (so `echo` adds a Return). `close` and `resize` (in
-  logical pixels, clamped to the output) say whether the window closed and what
-  size was asked for. `pointer` prints the remembered position, logical or in a
+  drags and `mouse down`, `--count`, `--steps`, and several key combinations in turn
+  (`key 3 ctrl+a Delete`). Text for `type`, `ime insert` and `clipboard set` comes
+  from stdin when omitted, exactly (so `echo` adds a Return). `window close` and
+  `window resize` (in logical pixels, clamped to the output) say whether the window
+  closed and what size was asked for. `mouse position` prints the remembered position, logical or in a
   screenshot's pixels, and the cursor's name. `clipboard get` prints the text
   exactly, up to 64 MiB, with warnings on stderr if it was cut or not UTF-8.
-- `dismiss-popups` (`Tessera::dismiss_popups`) sends `xdg_popup.popup_done` to a
+- `window dismiss-popups` (`Tessera::dismiss_popups`) sends `xdg_popup.popup_done` to a
   window's popups, topmost first, as a compositor does when a click lands outside
   a grabbing popup (Tessera ignores grabs). The popups stay in Smithay's popup
   tree until the app destroys them, rather than being dropped with
@@ -720,19 +730,20 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `running` or the exit, first window, and the command line, shell-quoted. Both take
   only apps started in the compositor (by `run` or `start_app`), whose output is
   captured.
-- The core's testing features: `device list|add|remove`; `touch WINDOW CHANGE...`
-  (`down:ID@X,Y`, `move:ID@X,Y`, `up:ID`, one frame per command, so a gesture
-  spans commands), `tap`, `swipe` (10 ms steps, like `drag`) and `touch-cancel`;
+- The core's testing features: `device list|add|remove`; `touch points WINDOW
+  CHANGE...` (`down:ID@X,Y`, `move:ID@X,Y`, `up:ID`, one frame per command, so a
+  gesture spans commands), `touch tap`, `touch swipe` (10 ms steps, like `drag`)
+  and `touch cancel`;
   `scroll --source finger|continuous|wheel-tilt`, `--pixels`, `--steps`,
   `--no-stop` (so a gesture can go on; `--pixels 0` then sends just the stop) and
-  `--natural`; `decorations WINDOW [client|server|app]`, which fails without
-  `--server-side-decorations` rather than doing nothing; `text-input [WINDOW]`
+  `--natural`; `window decorations WINDOW [client|server|app]`, which fails without
+  `--server-side-decorations` rather than doing nothing; `ime status [WINDOW]`
   (purpose and hints as kebab-case names, `none` without a field; with a window it
-  focuses it and waits like `insert`) and `preedit WINDOW TEXT`, whose `--cursor`
+  focuses it and waits like `ime insert`) and `ime preedit WINDOW TEXT`, whose `--cursor`
   is in characters (the protocol's bytes are converted) and defaults to the end of
   the text, as input methods put it. These two are CLI commands only: the MCP
   tools have just `insert_text`, for committing text.
-- `gesture swipe|pinch|hold` (a group, since `swipe` is the touchscreen's) sends
+- `pointer-gesture swipe|pinch|hold` sends
   a whole touchpad gesture per command: updates 10 ms apart (`--steps`; none if the
   fingers don't move), deltas in logical pixels, 3 fingers for swipes (libinput's
   two-finger swipes are scrolls) and 2 otherwise. `--no-end` leaves it in progress,
@@ -740,7 +751,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (with as many fingers; a pinch's `--scale` multiplies from where it is), so
   screenshots and other input can come in between. A hold waits `--seconds` (0.5)
   before ending; `--cancel` ends any gesture cancelled. Scrolling doesn't cancel a
-  hold, as libinput does when resting fingers start to move: `gesture hold --cancel`
+  hold, as libinput does when resting fingers start to move: `pointer-gesture hold
+  --cancel`
   before `scroll --source finger` does it by hand. Checked with GTK 3, which reports
   swipes and pinches but has no holds, and Chromium, where a pinch zooms the page
   and a hold (cancelled or not) stops kinetic scrolling. CLI only, not MCP tools.

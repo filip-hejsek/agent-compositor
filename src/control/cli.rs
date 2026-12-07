@@ -20,8 +20,8 @@ use clap::{Parser, Subcommand};
 use super::{
     SOCKET_ENV,
     protocol::{
-        ClipboardRequest, ClipboardResult, ClipboardSetArgs, LogsResult, Request, Response,
-        TextArgs, format_event, format_result,
+        ClipboardRequest, ClipboardResult, ClipboardSetArgs, ImeRequest, LogsResult, Request,
+        Response, TextArgs, format_event, format_result,
     },
     socket_dir,
 };
@@ -183,7 +183,7 @@ fn prepare(mut request: Request) -> Result<Request, String> {
         }
         Request::Screenshot(args) => args.output = cwd.join(&args.output),
         Request::Type(TextArgs { text, .. })
-        | Request::Insert(TextArgs { text, .. })
+        | Request::Ime(ImeRequest::Insert(TextArgs { text, .. }))
         | Request::Clipboard(ClipboardRequest::Set(ClipboardSetArgs { text, .. }))
             if text.is_none() =>
         {
@@ -328,7 +328,7 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
-    use crate::control::protocol::GestureRequest;
+    use crate::control::protocol::{PointerGestureRequest, TouchRequest, WindowRequest};
 
     fn instance(pid: u32, parent: u32) -> Instance {
         Instance {
@@ -376,10 +376,20 @@ mod tests {
         assert!(Cli::try_parse_from(["tessera", "wait", "idle", "3", "--timeout", "2"]).is_ok());
         // Negative distances and angles
         let cli = Cli::try_parse_from([
-            "tessera", "gesture", "pinch", "3", "--by", "-10,5", "--rotate", "-45", "--no-end",
+            "tessera",
+            "pointer-gesture",
+            "pinch",
+            "3",
+            "--by",
+            "-10,5",
+            "--rotate",
+            "-45",
+            "--no-end",
         ])
         .unwrap();
-        let Command::Request(Request::Gesture(GestureRequest::Pinch(args))) = cli.command else {
+        let Command::Request(Request::PointerGesture(PointerGestureRequest::Pinch(args))) =
+            cli.command
+        else {
             panic!("not pinch");
         };
         assert_eq!(
@@ -387,12 +397,44 @@ mod tests {
             (Some([-10.0, 5.0]), -45.0, 1.0)
         );
         assert!(args.gesture.no_end);
-        let json = serde_json::to_value(Request::Gesture(GestureRequest::Pinch(args))).unwrap();
+        let json =
+            serde_json::to_value(Request::PointerGesture(PointerGestureRequest::Pinch(args)))
+                .unwrap();
         assert_eq!(json["args"]["gesture"], "pinch");
         assert_eq!(json["args"]["window"], 3);
         // Ending cancelled and not ending are exclusive
         assert!(
-            Cli::try_parse_from(["tessera", "gesture", "hold", "3", "--cancel", "--no-end"])
+            Cli::try_parse_from([
+                "tessera",
+                "pointer-gesture",
+                "hold",
+                "3",
+                "--cancel",
+                "--no-end"
+            ])
+            .is_err()
+        );
+        // Groups
+        let cli = Cli::try_parse_from(["tessera", "touch", "tap", "3", "--at", "1,2"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Request(Request::Touch(TouchRequest::Tap(_)))
+        ));
+        let cli = Cli::try_parse_from(["tessera", "window", "close", "3"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Request(Request::Window(WindowRequest::Close(_)))
+        ));
+        let cli = Cli::try_parse_from(["tessera", "key", "3", "shift", "--hold", "1"]).unwrap();
+        let Command::Request(Request::Key(args)) = cli.command else {
+            panic!("not key");
+        };
+        assert_eq!(
+            (args.keys.as_slice(), args.hold),
+            (&["shift".to_owned()][..], Some(1.0))
+        );
+        assert!(
+            Cli::try_parse_from(["tessera", "key", "3", "a", "--hold", "1", "--repeat", "2"])
                 .is_err()
         );
         Cli::command().debug_assert();

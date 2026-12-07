@@ -27,7 +27,8 @@ Options:
                                ceil(w/28) * ceil(h/28) [default: 1450]
   --server-side-decorations    Offer to draw windows' title bars, as KDE does, so
                                apps that support it leave theirs out (none are
-                               drawn); `tessera decorations` sets it per window
+                               drawn); `tessera window decorations` sets it per
+                               window
   -h, --help                   Print this help
 ";
 

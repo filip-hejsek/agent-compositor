@@ -46,22 +46,9 @@ pub enum Request {
     /// screenshot's ID, for --screenshot in input commands, the path and the size.
     /// Doesn't change which screenshot the MCP tools' coordinates refer to.
     Screenshot(ScreenshotArgs),
-    /// Ask a window to close, as its close button would
-    ///
-    /// Prints whether it closed. The app may ask first in a dialog, or ignore it.
-    Close(CloseArgs),
-    /// Ask a window to change its size, in logical pixels (at most the output)
-    ///
-    /// Prints the size asked for. The app may pick another size.
-    Resize(ResizeArgs),
-    /// Dismiss a window's popups (menus, tooltips), as a click elsewhere would
-    ///
-    /// Sends them popup_done, which asks the app to close them. Prints how many
-    /// were dismissed, and `popups` if the window still has some after settling.
-    /// Tessera ignores popup grabs, so a click in another window leaves menus open.
-    DismissPopups(DismissPopupsArgs),
-    /// Give a window keyboard focus
-    Focus(FocusArgs),
+    /// Close, resize or focus a window, dismiss its popups, or set its decorations
+    #[command(subcommand)]
+    Window(WindowRequest),
     /// Click in a window
     ///
     /// Positions are logical pixels from the window's top-left corner, or pixels of
@@ -73,10 +60,6 @@ pub enum Request {
     Move(MoveArgs),
     /// Drag with a mouse button held, from one position to another
     Drag(DragArgs),
-    /// Press a mouse button, and keep it pressed until mouse-up
-    MouseDown(ButtonArgs),
-    /// Release a mouse button pressed with mouse-down
-    MouseUp(ButtonArgs),
     /// Scroll with the mouse wheel, or with fingers on a touchpad
     ///
     /// Wheel clicks go at once, each in --steps frames (a high-resolution wheel's).
@@ -84,21 +67,9 @@ pub enum Request {
     /// in --steps frames 10 ms apart, then stop, as fingers lifting; apps may then
     /// scroll on by themselves (kinetic scrolling).
     Scroll(ScrollArgs),
-    /// Put touch points down, move them and lift them, all in one frame
-    ///
-    /// Each change is down:ID@X,Y, move:ID@X,Y or up:ID, with IDs of your choice.
-    /// Points stay down between commands, so a gesture can take several, and each
-    /// stays in the window it went down in. Putting one down gives the window
-    /// keyboard focus. Needs a touchscreen (device add touch).
-    Touch(TouchArgs),
-    /// Tap with one finger
-    Tap(TapArgs),
-    /// Swipe with one finger, from one position to another
-    Swipe(SwipeArgs),
-    /// Cancel all touch points, as a compositor does when it takes over a gesture
-    ///
-    /// Apps then undo what the points did.
-    TouchCancel,
+    /// Press or release a mouse button, or print where the pointer is
+    #[command(subcommand)]
+    Mouse(MouseRequest),
     /// Touchpad gestures: swipe with several fingers, pinch, or rest fingers still
     ///
     /// They go to the window under the pointer: at --at, or where it last was in the
@@ -108,7 +79,14 @@ pub enum Request {
     /// window. Distances are logical pixels. Apps that don't support
     /// gestures ignore them. Needs a pointer.
     #[command(subcommand)]
-    Gesture(GestureRequest),
+    PointerGesture(PointerGestureRequest),
+    /// Touchscreen input: tap, swipe, or put touch points down, move and lift them
+    ///
+    /// Points stay down between commands, so a gesture can take several, and each
+    /// stays in the window it went down in. Putting one down gives the window
+    /// keyboard focus. Needs a touchscreen (device add touch).
+    #[command(subcommand)]
+    Touch(TouchRequest),
     /// List the input devices, or plug one in or out
     ///
     /// The seat has at most one pointer, keyboard and touchscreen; apps see them come
@@ -117,40 +95,15 @@ pub enum Request {
     Device(DeviceRequest),
     /// Type text as key presses (newlines as Return, tabs as Tab)
     Type(TextArgs),
-    /// Insert text literally through the input method, without key presses
-    ///
-    /// Fails if no text field in the window takes text from an input method. It
-    /// replaces text being composed (preedit), if any.
-    Insert(TextArgs),
-    /// Show text being composed in a text field, as an input method does before a
-    /// word is picked (preedit)
-    ///
-    /// The app shows it at its cursor, usually underlined, without changing its
-    /// text; insert then puts the final text in its place, and an empty text
-    /// removes it. Fails like insert.
-    Preedit(PreeditArgs),
-    /// Print the text field that takes text from the input method, if any: its
-    /// window, and what kind of text it wants
-    ///
-    /// With a window, gives it keyboard focus first, and waits up to 500 ms for its
-    /// focused text field to enable text input. Prints none if no field does.
-    TextInput(TextInputArgs),
-    /// Press keys or key combinations in turn, such as `ctrl+a Delete Return`
+    /// Press keys or combinations in turn (`ctrl+a Delete Return`), or hold one down
     ///
     /// Names are X keysym names (Return, Tab, F5, a) or single characters, with
-    /// modifiers shift, ctrl, alt and super joined by '+'.
+    /// modifiers shift, ctrl, alt and super joined by '+'. With --hold, the one key
+    /// or combination stays down for that long.
     Key(KeyArgs),
-    /// Hold a key or combination down for a while, then release it
-    HoldKey(HoldKeyArgs),
-    /// Print where the pointer last was in a window, and the cursor the app chose
-    Pointer(PointerArgs),
-    /// Print who draws a window's title bar and borders, or set it
-    ///
-    /// client (the app), server (the compositor, which draws nothing, so the window
-    /// has none), or none if the app uses no decoration protocol. Setting it needs
-    /// the compositor started with --server-side-decorations; app goes back to
-    /// what the app asks for.
-    Decorations(DecorationsArgs),
+    /// Input method: insert text, show text being composed, or print the text field
+    #[command(subcommand)]
+    Ime(ImeRequest),
     /// Read or set the clipboard, which all windows share
     #[command(subcommand)]
     Clipboard(ClipboardRequest),
@@ -163,6 +116,89 @@ pub enum Request {
     /// exit
     #[command(subcommand)]
     Wait(WaitFor),
+}
+
+/// What to do with a window.
+#[derive(Subcommand, Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum WindowRequest {
+    /// Ask a window to close, as its close button would
+    ///
+    /// Prints whether it closed. The app may ask first in a dialog, or ignore it.
+    Close(CloseArgs),
+    /// Ask a window to change its size, in logical pixels (at most the output)
+    ///
+    /// Prints the size asked for. The app may pick another size.
+    Resize(ResizeArgs),
+    /// Give a window keyboard focus
+    Focus(FocusArgs),
+    /// Dismiss a window's popups (menus, tooltips), as a click elsewhere would
+    ///
+    /// Sends them popup_done, which asks the app to close them. Prints how many
+    /// were dismissed, and `popups` if the window still has some after settling.
+    /// Tessera ignores popup grabs, so a click in another window leaves menus open.
+    DismissPopups(DismissPopupsArgs),
+    /// Print who draws a window's title bar and borders, or set it
+    ///
+    /// client (the app), server (the compositor, which draws nothing, so the window
+    /// has none), or none if the app uses no decoration protocol. Setting it needs
+    /// the compositor started with --server-side-decorations; app goes back to
+    /// what the app asks for.
+    Decorations(DecorationsArgs),
+}
+
+/// What to do with the mouse, beyond clicks, moves, drags and scrolling.
+#[derive(Subcommand, Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum MouseRequest {
+    /// Press a mouse button, and keep it pressed until mouse up
+    Down(ButtonArgs),
+    /// Release a mouse button pressed with mouse down
+    Up(ButtonArgs),
+    /// Print where the pointer last was in a window, and the cursor the app chose
+    Position(PointerArgs),
+}
+
+/// Touchscreen input.
+#[derive(Subcommand, Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum TouchRequest {
+    /// Tap with one finger
+    Tap(TapArgs),
+    /// Swipe with one finger, from one position to another
+    Swipe(SwipeArgs),
+    /// Put touch points down, move them and lift them, all in one frame
+    ///
+    /// Each change is down:ID@X,Y, move:ID@X,Y or up:ID, with IDs of your choice.
+    Points(TouchArgs),
+    /// Cancel all touch points, as a compositor does when it takes over a gesture
+    ///
+    /// Apps then undo what the points did.
+    Cancel,
+}
+
+/// What to do through the input method.
+#[derive(Subcommand, Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum ImeRequest {
+    /// Insert text literally through the input method, without key presses
+    ///
+    /// Fails if no text field in the window takes text from an input method. It
+    /// replaces text being composed (preedit), if any.
+    Insert(TextArgs),
+    /// Show text being composed in a text field, as an input method does before a
+    /// word is picked (preedit)
+    ///
+    /// The app shows it at its cursor, usually underlined, without changing its
+    /// text; ime insert then puts the final text in its place, and an empty text
+    /// removes it. Fails like ime insert.
+    Preedit(PreeditArgs),
+    /// Print the text field that takes text from the input method, if any: its
+    /// window, and what kind of text it wants
+    ///
+    /// With a window, gives it keyboard focus first, and waits up to 500 ms for its
+    /// focused text field to enable text input. Prints none if no field does.
+    Status(TextInputArgs),
 }
 
 /// What to do with the clipboard.
@@ -196,7 +232,7 @@ pub struct ClipboardSetArgs {
 /// A touchpad gesture.
 #[derive(Subcommand, Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "gesture", rename_all = "kebab-case")]
-pub enum GestureRequest {
+pub enum PointerGestureRequest {
     /// Swipe with several fingers, moving them by --by in --steps updates 10 ms apart
     Swipe(GestureSwipeArgs),
     /// Pinch: spread the fingers (--scale above 1, which zooms in) or bring them
@@ -209,7 +245,7 @@ pub enum GestureRequest {
     Hold(HoldArgs),
 }
 
-/// What all gesture commands take.
+/// What all pointer-gesture commands take.
 #[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct GestureArgs {
     /// The window ID
@@ -647,7 +683,7 @@ pub struct DecorationsArgs {
     pub settle: Settle,
 }
 
-/// Who draws a window's decorations, as `decorations` sets it.
+/// Who draws a window's decorations, as `window decorations` sets it.
 #[derive(ValueEnum, Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum DecorationsChoice {
@@ -681,19 +717,11 @@ pub struct KeyArgs {
     #[arg(long, default_value_t = 1)]
     #[serde(default = "one")]
     pub repeat: u32,
-    #[command(flatten)]
-    #[serde(flatten)]
-    pub settle: Settle,
-}
-
-#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
-pub struct HoldKeyArgs {
-    /// The window ID
-    pub window: u64,
-    /// A key or combination, such as shift or ctrl+Right
-    pub keys: String,
-    /// How long to hold it, in seconds; other commands work meanwhile
-    pub seconds: f64,
+    /// Hold one key or combination down for this many seconds, then release it;
+    /// other commands work meanwhile
+    #[arg(long, value_name = "SECONDS", conflicts_with = "repeat")]
+    #[serde(default)]
+    pub hold: Option<f64>,
     #[command(flatten)]
     #[serde(flatten)]
     pub settle: Settle,
@@ -1024,14 +1052,14 @@ pub struct ScreenshotResult {
     pub full_size: [u32; 2],
 }
 
-/// The result of `close`.
+/// The result of `window close`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct CloseResult {
     /// Whether the window is gone; false if the app kept it open.
     pub closed: bool,
 }
 
-/// The result of `dismiss-popups`.
+/// The result of `window dismiss-popups`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct DismissPopupsResult {
     /// How many popups were sent popup_done.
@@ -1041,14 +1069,14 @@ pub struct DismissPopupsResult {
     pub has_popups: bool,
 }
 
-/// The result of `resize`.
+/// The result of `window resize`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ResizeResult {
     /// The size asked for, in logical pixels: the one given, clamped to the output.
     pub size: [u32; 2],
 }
 
-/// The result of `pointer`.
+/// The result of `mouse position`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct PointerResult {
     pub x: f64,
@@ -1068,7 +1096,7 @@ pub struct ClipboardResult {
     pub lossy: bool,
 }
 
-/// The result of `text-input`: the text field that takes text from the input
+/// The result of `ime status`: the text field that takes text from the input
 /// method, or null.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct TextInputResult {
@@ -1366,11 +1394,11 @@ pub fn format_result(request: &Request, result: Value) -> Result<String, serde_j
             }
             line
         }
-        Request::Close(_) => {
+        Request::Window(WindowRequest::Close(_)) => {
             let close: CloseResult = serde_json::from_value(result)?;
             if close.closed { "closed" } else { "open" }.to_owned()
         }
-        Request::DismissPopups(_) => {
+        Request::Window(WindowRequest::DismissPopups(_)) => {
             let result: DismissPopupsResult = serde_json::from_value(result)?;
             let mut line = format!("dismissed={}", result.dismissed);
             if result.has_popups {
@@ -1378,11 +1406,11 @@ pub fn format_result(request: &Request, result: Value) -> Result<String, serde_j
             }
             line
         }
-        Request::Resize(_) => {
+        Request::Window(WindowRequest::Resize(_)) => {
             let [w, h] = serde_json::from_value::<ResizeResult>(result)?.size;
             format!("size={w}x{h}")
         }
-        Request::Pointer(_) => {
+        Request::Mouse(MouseRequest::Position(_)) => {
             let pointer: PointerResult = serde_json::from_value(result)?;
             let mut line = format!("x={} y={}", pointer.x, pointer.y);
             if let Some(cursor) = pointer.cursor {
@@ -1398,41 +1426,39 @@ pub fn format_result(request: &Request, result: Value) -> Result<String, serde_j
                 device.clone()
             })
         }
-        Request::TextInput(_) => match serde_json::from_value::<Option<TextInputResult>>(result)? {
-            Some(field) => {
-                let mut line = String::new();
-                if let Some(window) = field.window {
-                    let _ = write!(line, "window={window} ");
+        Request::Ime(ImeRequest::Status(_)) => {
+            match serde_json::from_value::<Option<TextInputResult>>(result)? {
+                Some(field) => {
+                    let mut line = String::new();
+                    if let Some(window) = field.window {
+                        let _ = write!(line, "window={window} ");
+                    }
+                    let _ = write!(line, "purpose={}", field.purpose);
+                    if !field.hints.is_empty() {
+                        let _ = write!(line, " hints={}", field.hints.join(","));
+                    }
+                    line
                 }
-                let _ = write!(line, "purpose={}", field.purpose);
-                if !field.hints.is_empty() {
-                    let _ = write!(line, " hints={}", field.hints.join(","));
-                }
-                line
+                None => "none".to_owned(),
             }
-            None => "none".to_owned(),
-        },
-        Request::Decorations(_) => serde_json::from_value::<DecorationsResult>(result)?
-            .mode
-            .unwrap_or_else(|| "none".to_owned()),
-        Request::Focus(_)
+        }
+        Request::Window(WindowRequest::Decorations(_)) => {
+            serde_json::from_value::<DecorationsResult>(result)?
+                .mode
+                .unwrap_or_else(|| "none".to_owned())
+        }
+        Request::Window(WindowRequest::Focus(_))
         | Request::Click(_)
         | Request::Move(_)
         | Request::Drag(_)
-        | Request::MouseDown(_)
-        | Request::MouseUp(_)
+        | Request::Mouse(MouseRequest::Down(_) | MouseRequest::Up(_))
         | Request::Scroll(_)
         | Request::Touch(_)
-        | Request::Tap(_)
-        | Request::Swipe(_)
-        | Request::TouchCancel
-        | Request::Gesture(_)
+        | Request::PointerGesture(_)
         | Request::Device(DeviceRequest::Add(_) | DeviceRequest::Remove(_))
         | Request::Type(_)
-        | Request::Insert(_)
-        | Request::Preedit(_)
+        | Request::Ime(ImeRequest::Insert(_) | ImeRequest::Preedit(_))
         | Request::Key(_)
-        | Request::HoldKey(_)
         | Request::Clipboard(ClipboardRequest::Set(_)) => String::new(),
         Request::Events(_) | Request::Logs(_) => String::new(),
         Request::Wait(WaitFor::Window(_)) => format_window(&serde_json::from_value(result)?),
@@ -1470,6 +1496,30 @@ mod tests {
             serde_json::from_str::<Request>(&json).unwrap(),
             Request::Run(args)
         );
+    }
+
+    #[test]
+    fn grouped_requests_as_json() {
+        let request: Request =
+            serde_json::from_str(r#"{"cmd": "window", "args": {"do": "close", "window": 3}}"#)
+                .unwrap();
+        let Request::Window(WindowRequest::Close(args)) = &request else {
+            panic!("{request:?}");
+        };
+        assert_eq!((args.window, args.settle.no_wait), (3, false));
+        let json = serde_json::to_string(&request).unwrap();
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request);
+        let request: Request =
+            serde_json::from_str(r#"{"cmd": "touch", "args": {"do": "cancel"}}"#).unwrap();
+        assert_eq!(request, Request::Touch(TouchRequest::Cancel));
+        let request: Request = serde_json::from_str(
+            r#"{"cmd": "key", "args": {"window": 3, "keys": ["shift"], "hold": 0.5}}"#,
+        )
+        .unwrap();
+        let Request::Key(args) = request else {
+            panic!("{request:?}");
+        };
+        assert_eq!((args.repeat, args.hold), (1, Some(0.5)));
     }
 
     #[test]

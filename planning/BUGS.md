@@ -4,7 +4,7 @@ Known defects in the current code. Plans are in [TODO.md](TODO.md), decisions in
 [DECISIONS.md](DECISIONS.md).
 
 - GTK 3's scrolled list in `gtk-test-app` doesn't scroll when dragged by touch
-  (`tessera swipe`), though `wl_touch` events arrive as expected (down, motions 10 ms
+  (`tessera touch swipe`), though `wl_touch` events arrive as expected (down, motions 10 ms
   apart, up, each with a frame) and the press reaches the app; Chromium's list
   scrolls and flings. Unknown whether it is ours: not yet compared with a real
   compositor. The smoke test checks swipes with Chromium.

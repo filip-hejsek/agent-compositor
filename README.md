@@ -86,7 +86,7 @@ a new one if it was resized since.
 | `--scale N` | `1` | The output's scale, an integer from 1 to 4. Apps draw at N times the logical size, so screenshots are N times as large and sharper. Fractional scales aren't supported. |
 | `--max-screenshot N` | `1568` | The most pixels on a screenshot's long edge. |
 | `--max-screenshot-tokens N` | `1450` | The most image tokens in a screenshot, counted as ⌈w/28⌉ × ⌈h/28⌉. |
-| `--server-side-decorations` | off | Offers to draw windows' title bars, as KDE does, so apps that support it leave theirs out. None are drawn, so such windows have no title bar; `tessera decorations` sets the mode per window. |
+| `--server-side-decorations` | off | Offers to draw windows' title bars, as KDE does, so apps that support it leave theirs out. None are drawn, so such windows have no title bar; `tessera window decorations` sets the mode per window. |
 
 Screenshots (and zoomed images) beyond either limit are scaled down, and the
 screenshot's text line says so (`Window 3, 1400×788 pixels (scaled down from
@@ -139,18 +139,18 @@ tessera --json windows | jq '.[].title'
 | `run PROGRAM [ARGS]...` | Starts a program in the current directory (`-e NAME=VALUE` adds variables) and waits for its first window to draw and settle; fails if none does within `--timeout` seconds (default 5). `--no-wait` returns at once. |
 | `apps`, `logs PID` | List the apps started in the compositor (PID, running or exit status, first window, command line), or print what one wrote to stdout and stderr, exactly as written: `--stdout` or `--stderr` for one stream, `-n N` for the last lines, `--follow` to go on until every process of the app has exited (or `--timeout`). |
 | `screenshot WINDOW -o FILE` | Saves a PNG of the window at full resolution, or scaled down to the MCP screenshot limits with `--fit`, and prints its ID for `--screenshot`. It doesn't change which screenshot the MCP tools' coordinates refer to. |
-| `click`, `move`, `drag`, `mouse-down`, `mouse-up`, `scroll WINDOW DIRECTION [CLICKS]` | Pointer input at `--at X,Y` (`--from`, `--to` for `drag`), or where the pointer last was in the window. `--button`, `--count`, `--mods ctrl+shift`. |
+| `window focus`, `window close`, `window resize WINDOW WxH` | Give a window keyboard focus, ask it to close (prints `closed` or `open`), or ask for a size in logical pixels. |
+| `window dismiss-popups WINDOW` | Sends the window's popups (menus, tooltips) `popup_done`, as a click elsewhere would, and prints how many, plus `popups` if some stayed open. |
+| `window decorations WINDOW [client\|server\|app]` | Prints or sets who draws the window's title bar (setting needs `--server-side-decorations`). |
+| `click`, `move`, `drag`, `mouse down`, `mouse up`, `scroll WINDOW DIRECTION [CLICKS]` | Pointer input at `--at X,Y` (`--from`, `--to` for `drag`), or where the pointer last was in the window. `--button`, `--count`, `--mods ctrl+shift`. |
 | `scroll ... --source finger` | Touchpad scrolling: `--pixels` (15 per click by default) in `--steps` frames 10 ms apart, then a stop, after which apps may scroll on kinetically (`--no-stop` leaves it out). Also `continuous` and `wheel-tilt`; `--steps N` splits wheel clicks as a high-resolution wheel does; `--natural`. |
-| `gesture swipe\|pinch\|hold WINDOW` | Touchpad gestures where the pointer is (`--at X,Y`): a swipe `--by DX,DY` (3 fingers), a pinch by `--scale` (above 1 zooms in), `--rotate` degrees and `--by` (2 fingers), or fingers resting for `--seconds`. `--fingers`, `--cancel`; `--no-end` leaves the fingers down for the next command to go on with. |
-| `tap`, `swipe`, `touch WINDOW CHANGE...`, `touch-cancel` | Touchscreen input: a tap at `--at X,Y`, a swipe `--from` `--to`, or touch points put down, moved and lifted in one frame (`down:0@10,20 down:1@50,20`, `move:0@12,20`, `up:0`). Needs a touchscreen: `device add touch`. |
+| `mouse position WINDOW` | Prints where the pointer last was in the window, and the cursor the app chose. |
+| `pointer-gesture swipe\|pinch\|hold WINDOW` | Touchpad gestures where the pointer is (`--at X,Y`): a swipe `--by DX,DY` (3 fingers), a pinch by `--scale` (above 1 zooms in), `--rotate` degrees and `--by` (2 fingers), or fingers resting for `--seconds`. `--fingers`, `--cancel`; `--no-end` leaves the fingers down for the next command to go on with. |
+| `touch tap`, `touch swipe`, `touch points WINDOW CHANGE...`, `touch cancel` | Touchscreen input: a tap at `--at X,Y`, a swipe `--from` `--to`, or touch points put down, moved and lifted in one frame (`down:0@10,20 down:1@50,20`, `move:0@12,20`, `up:0`). Needs a touchscreen: `device add touch`. |
 | `device list`, `device add`, `device remove DEVICE` | Lists the input devices or plugs one in or out (`pointer`, `keyboard`, `touch`); apps see them come and go. |
-| `type`, `insert WINDOW [TEXT]` | Types text as key presses, or inserts it through the input method; text from stdin if omitted. |
-| `preedit WINDOW TEXT`, `text-input [WINDOW]` | Shows text being composed in a text field, as an input method does (`--cursor`); prints the field that takes text from the input method and what it wants (`purpose=password hints=hidden-text`). |
-| `decorations WINDOW [client\|server\|app]` | Prints or sets who draws the window's title bar (setting needs `--server-side-decorations`). |
-| `key WINDOW KEYS...`, `hold-key WINDOW KEYS SECONDS` | Presses keys or combinations in turn (`ctrl+a Delete`), or holds one down. |
-| `focus`, `close`, `resize WINDOW WxH` | Give a window keyboard focus, ask it to close (prints `closed` or `open`), or ask for a size in logical pixels. |
-| `dismiss-popups WINDOW` | Sends the window's popups (menus, tooltips) `popup_done`, as a click elsewhere would, and prints how many, plus `popups` if some stayed open. |
-| `pointer WINDOW` | Prints where the pointer last was in the window, and the cursor the app chose. |
+| `type`, `ime insert WINDOW [TEXT]` | Types text as key presses, or inserts it through the input method; text from stdin if omitted. |
+| `key WINDOW KEYS...` | Presses keys or combinations in turn (`ctrl+a Delete`), or holds one down with `--hold SECONDS`. |
+| `ime preedit WINDOW TEXT`, `ime status [WINDOW]` | Shows text being composed in a text field, as an input method does (`--cursor`); prints the field that takes text from the input method and what it wants (`purpose=password hints=hidden-text`). |
 | `clipboard get`, `clipboard set [TEXT]` | Read or set the clipboard (`--primary` for the primary selection). |
 | `events` | Prints window and app events as they happen (`--window ID` to filter, `--timeout` to stop); `--commits` adds every surface commit with its buffer and damage. |
 | `wait window` | Waits for a window matching `--app-id`, `--title` (a substring), `--pid` or `--parent` to draw and settle, and prints it; `--new` ignores windows already open. |
