@@ -334,19 +334,24 @@ async fn run(driver: &Driver, args: RunArgs) -> Outcome {
             window: Some(window_entry(info)),
         }),
         (None, Some(status)) => {
-            let mut message = format!(
-                "pid {pid} exited ({}) without opening a window",
-                protocol::format_exit(&exit_info(status))
-            );
+            let exit = protocol::format_exit(&exit_info(status));
+            let mut message = match window {
+                // It closed while it settled
+                Some(id) => format!("pid {pid}'s window {id} closed, and it exited ({exit})"),
+                None => format!("pid {pid} exited ({exit}) without opening a window"),
+            };
             if let Some(output) = driver.output_tail(pid).await? {
                 let _ = write!(message, "; its output ended with:\n{output}");
             }
             Err(message.into())
         }
-        (None, None) => Err(format!(
-            "pid {pid} opened no window within {} s; it is still running",
-            args.timeout
-        )
+        (None, None) => Err(match window {
+            Some(id) => format!("pid {pid}'s window {id} closed; it is still running"),
+            None => format!(
+                "pid {pid} opened no window within {} s; it is still running",
+                args.timeout
+            ),
+        }
         .into()),
     }
 }

@@ -511,8 +511,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   with that click. Concurrent calls: whichever finishes first gets the notes.
   Protocol errors leave the queue for the next result. Title changes aren't
   reported: they are frequent (terminals, page loads), and `list_windows` has
-  titles. Notes that the result itself says are dropped: `start_app`'s window and
-  exit, and `close_window`'s window. Rejected: MCP notifications
+  titles. Notes that the result itself says are dropped: `start_app`'s window (unless
+  it closed while settling, so its closing note isn't alone) and exit, and
+  `close_window`'s window. Rejected: MCP notifications
   (`notifications/message`), since hosts don't show them to the model.
 - One clipboard, shared by all windows, since there is one seat, and likewise one
   primary selection (`zwp_primary_selection`; select to copy, middle click to
@@ -582,7 +583,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (null if none yet) and `exit` (null if still running), and, if it exited without a
   window, `output`: the end of its output (the last 20 lines, at most 2000 bytes),
   after waiting up to 200 ms for its pipes to close, so the agent sees why it failed.
-  The CLI's `run` adds the same to its error. Measured: GTK test app
+  The CLI's `run` adds the same to its error, which also says when the window
+  closed while settling. Measured: GTK test app
   0.3–0.5 s, Chromium 0.7–0.8 s, a handover 0.5 s.
 - An app's window is, of the windows created since it was started: the first one
   activated with its xdg-activation token, or else the first one whose client is
@@ -700,7 +702,12 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (`key 3 ctrl+a Delete`). Text for `type`, `ime insert` and `clipboard set` comes
   from stdin when omitted, exactly (so `echo` adds a Return). `window close` and
   `window resize` (in logical pixels, clamped to the output) say whether the window
-  closed and what size was asked for. `mouse position` prints the remembered position, logical or in a
+  closed and what size was asked for. Commands that print about a window after
+  settling (`window resize`, `window decorations`, `window dismiss-popups`, `ime
+  status WINDOW`) fail with `window N closed after …` if it closed meanwhile, as
+  when its app crashes, rather than printing `none` or nothing about a window that is
+  gone; the window's state is read in the job that checks it is still there.
+  Input commands don't: closing is what a click on a close button is for. `mouse position` prints the remembered position, logical or in a
   screenshot's pixels, and the cursor's name. `clipboard get` prints the text
   exactly, up to 64 MiB, with warnings on stderr if it was cut or not UTF-8.
 - `window dismiss-popups` (`Tessera::dismiss_popups`) sends `xdg_popup.popup_done` to a

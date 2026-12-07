@@ -1,5 +1,10 @@
 //! The control socket and the `tessera` CLI, against the real server binary. Windows
-//! need real apps, so they are checked in `testing/smoke_test.py`.
+//! need real apps, so they are checked in `testing/smoke_test.py`, except for a test
+//! client's that closes at the wrong moment.
+
+mod common;
+
+use wayland_protocols::xdg::shell::client::xdg_surface;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -30,7 +35,12 @@ struct Server {
 
 impl Server {
     fn start() -> Self {
+        Self::with_args(&[])
+    }
+
+    fn with_args(args: &[&str]) -> Self {
         let child = Command::new(env!("CARGO_BIN_EXE_agent-compositor"))
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -302,6 +312,90 @@ fn cli() {
     let socket = server.socket.clone();
     drop(server);
     assert!(!socket.exists(), "the socket is removed on exit");
+}
+
+/// Commands that print about a window after it settled fail if it closed meanwhile,
+/// as when its app crashes, rather than printing about a window that is gone.
+#[test]
+fn window_closes_meanwhile() {
+    let _serial = serial();
+    let server = Server::with_args(&["--server-side-decorations"]);
+    // The compositor's Wayland socket, as apps get it
+    let started = server.ok(&[
+        "run",
+        "--no-wait",
+        "sh",
+        "-c",
+        "printf %s \"$WAYLAND_DISPLAY\"",
+    ]);
+    let pid = started.trim().strip_prefix("pid=").expect(&started);
+    server.ok(&["wait", "exit", pid]);
+    let display =
+        PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap()).join(server.ok(&["logs", pid]));
+
+    for (args, error) in [
+        (
+            &["window", "decorations", "ID", "client"][..],
+            "its decorations were set",
+        ),
+        (
+            &["window", "resize", "ID", "100x100"],
+            "it was asked to resize",
+        ),
+    ] {
+        let id = closing_window(&server, &display);
+        let args: Vec<&str> = (args.iter())
+            .map(|&arg| if arg == "ID" { id.as_str() } else { arg })
+            .collect();
+        let message = server.fails(&args);
+        let expected = format!("window {id} closed after {error}");
+        assert!(message.contains(&expected), "tessera {args:?}: {message}");
+    }
+}
+
+/// Opens a window that disconnects its client at its next configure, with a thread
+/// that waits for it, and returns its ID.
+fn closing_window(server: &Server, display: &std::path::Path) -> String {
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
+
+    let mut client = common::TestClient::new(UnixStream::connect(display).unwrap());
+    client.blocking_roundtrip();
+    let decorations: ZxdgDecorationManagerV1 = client.bind(1..=1);
+    let (compositor, wm_base) = (client.compositor(), client.wm_base());
+    let qh = client.qh.clone();
+    let surface = compositor.create_surface(&qh, ());
+    let toplevel = wm_base
+        .get_xdg_surface(&surface, &qh, ())
+        .get_toplevel(&qh, ());
+    toplevel.set_app_id("closing".to_owned());
+    decorations.get_toplevel_decoration(&toplevel, &qh, ());
+    surface.commit();
+    client.blocking_roundtrip();
+    surface.attach(Some(&client.solid_buffer(50, 50, 0xff0000)), 0, 0);
+    surface.commit();
+    client.blocking_roundtrip();
+    let window = server.ok(&["wait", "window", "--app-id", "closing"]);
+    let id = window.strip_prefix("id=").expect(&window);
+    let id = id.split(' ').next().unwrap().to_owned();
+    // Configures sent so far, such as for focus
+    client.blocking_roundtrip();
+    client.take_received();
+    thread::spawn(move || {
+        loop {
+            client.blocking_dispatch();
+            let configured = client.take_received().into_iter().any(|received| {
+                matches!(
+                    received,
+                    common::Received::XdgSurface(_, xdg_surface::Event::Configure { .. })
+                )
+            });
+            if configured {
+                // Dropping the client closes its connection
+                return;
+            }
+        }
+    });
+    id
 }
 
 /// Standalone mode, with a command and without.

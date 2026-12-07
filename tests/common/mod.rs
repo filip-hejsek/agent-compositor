@@ -158,17 +158,7 @@ impl<S: BorrowMut<Tessera> + 'static> Harness<S> {
     pub fn connect(&mut self) -> TestClient {
         let (server_end, client_end) = UnixStream::pair().unwrap();
         self.tessera().insert_client(server_end).unwrap();
-        let connection = Connection::from_socket(client_end).unwrap();
-        let queue = connection.new_event_queue();
-        let qh = queue.handle();
-        let registry = connection.display().get_registry(&qh, ());
-        let mut client = TestClient {
-            connection,
-            queue,
-            qh,
-            registry,
-            state: ClientState::default(),
-        };
+        let mut client = TestClient::new(client_end);
         self.roundtrip(&mut client);
         client
     }
@@ -295,6 +285,37 @@ pub struct TestClient {
 }
 
 impl TestClient {
+    /// A client on `stream`, which has asked for the globals but not received them.
+    pub fn new(stream: UnixStream) -> Self {
+        let connection = Connection::from_socket(stream).unwrap();
+        let queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        TestClient {
+            connection,
+            queue,
+            qh,
+            registry,
+            state: ClientState::default(),
+        }
+    }
+
+    /// Waits until the compositor has handled all requests sent so far, and
+    /// dispatches the events it sent in reply: for a compositor in another process,
+    /// rather than [`Harness::roundtrip`].
+    pub fn blocking_roundtrip(&mut self) {
+        if let Err(e) = self.queue.roundtrip(&mut self.state) {
+            self.fail(e);
+        }
+    }
+
+    /// Waits for events from a compositor in another process and dispatches them.
+    pub fn blocking_dispatch(&mut self) {
+        if let Err(e) = self.queue.blocking_dispatch(&mut self.state) {
+            self.fail(e);
+        }
+    }
+
     /// Binds a global of interface `I`, at the highest version in `versions` the
     /// compositor supports. Each call binds a new instance.
     pub fn bind<I>(&self, versions: RangeInclusive<u32>) -> I

@@ -17,7 +17,8 @@ use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text
 
 use super::{Failure, Outcome, json, seconds};
 use crate::{
-    DecorationMode, GestureKind, InputDevice, MouseButton, ScrollSource, Selection, WindowId,
+    Commits, DecorationMode, GestureKind, InputDevice, MouseButton, ScrollSource, Selection,
+    Tessera, WindowId,
     agent::{InputError, Position, ScreenshotId, TouchChange},
     driver::{Driver, GestureStyle, Input, ScrollStyle},
 };
@@ -67,6 +68,30 @@ fn repeat(name: &str, count: u32) -> Result<u32, Failure> {
     }
 }
 
+/// Waits for a window to settle after a request, unless `no_wait`, and then reads
+/// what the command prints about it. Fails if the window closed meanwhile, rather
+/// than printing something about a window that is gone: its app has likely crashed.
+/// `after` says what was done to it.
+async fn settle_then<T: Send + 'static>(
+    driver: &Driver,
+    id: WindowId,
+    commits: Option<Commits>,
+    no_wait: bool,
+    after: &str,
+    read: impl FnOnce(&Tessera) -> T + Send + 'static,
+) -> Result<T, Failure> {
+    if !no_wait {
+        driver.settle(id, commits).await?;
+    }
+    let read = driver
+        .run(move |state| {
+            let state = state.tessera();
+            state.window(id).map(|_| read(state))
+        })
+        .await?;
+    read.ok_or_else(|| format!("window {id} closed after {after}").into())
+}
+
 /// Performs input, waiting for the window to settle unless `no_wait`.
 async fn perform(driver: &Driver, input: Input, no_wait: bool) -> Outcome {
     driver.perform(input, !no_wait).await??;
@@ -100,15 +125,19 @@ pub(super) async fn dismiss_popups(driver: &Driver, args: DismissPopupsArgs) -> 
         })
         .await?;
     let dismissed = result.map_err(|err| err.to_string())?;
-    if !args.settle.no_wait {
-        driver.settle(id, commits).await?;
-    }
-    let info = driver
-        .run(move |state| state.tessera().window_info(id))
-        .await?;
+    let after = "its popups were dismissed";
+    let has_popups = settle_then(
+        driver,
+        id,
+        commits,
+        args.settle.no_wait,
+        after,
+        move |state| state.window_info(id).is_some_and(|info| info.has_popups),
+    )
+    .await?;
     json(DismissPopupsResult {
         dismissed,
-        has_popups: info.is_some_and(|info| info.has_popups),
+        has_popups,
     })
 }
 
@@ -134,9 +163,8 @@ pub(super) async fn resize(driver: &Driver, args: ResizeArgs) -> Outcome {
         })
         .await?;
     let size = result.map_err(|err| err.to_string())?;
-    if !args.settle.no_wait {
-        driver.settle(id, commits).await?;
-    }
+    let after = "it was asked to resize";
+    settle_then(driver, id, commits, args.settle.no_wait, after, |_| ()).await?;
     json(ResizeResult {
         size: [size.w as u32, size.h as u32],
     })
@@ -438,12 +466,22 @@ pub(super) async fn preedit(driver: &Driver, args: PreeditArgs) -> Outcome {
 }
 
 pub(super) async fn text_input(driver: &Driver, args: TextInputArgs) -> Outcome {
-    if let Some(window) = args.window {
-        driver.focus_text_input(WindowId(window)).await??;
+    let window = args.window.map(WindowId);
+    if let Some(id) = window {
+        driver.focus_text_input(id).await??;
     }
     let field = driver
-        .run(|state| state.tessera().text_input())
-        .await?
+        .run(move |state| {
+            let state = state.tessera();
+            // It may have closed while its text field was waited for
+            match window {
+                Some(id) if state.window(id).is_none() => {
+                    Err(format!("window {id} closed after it was focused"))
+                }
+                _ => Ok(state.text_input()),
+            }
+        })
+        .await??
         .map(|field| TextInputResult {
             window: field.window.map(|id| id.0),
             purpose: purpose_name(field.purpose).to_owned(),
@@ -493,38 +531,48 @@ fn hint_names(hint: ContentHint) -> Vec<String> {
 
 pub(super) async fn decorations(driver: &Driver, args: DecorationsArgs) -> Outcome {
     let id = WindowId(args.window);
-    let mode = args.mode;
+    let Some(mode) = args.mode else {
+        let mode = driver
+            .run(move |state| {
+                let state = state.tessera();
+                state.window(id).map(|_| state.decoration_mode(id))
+            })
+            .await?
+            .ok_or_else(|| format!("no window with ID {id}"))?;
+        return decorations_result(mode);
+    };
+    let mode = match mode {
+        DecorationsChoice::Client => Some(DecorationMode::ClientSide),
+        DecorationsChoice::Server => Some(DecorationMode::ServerSide),
+        DecorationsChoice::App => None,
+    };
     let (result, commits) = driver
         .run(move |state| {
             let state = state.tessera_mut();
-            let result = match mode {
-                Some(_) if !state.server_side_decorations() => Err(
-                    "the compositor doesn't offer server-side decorations; start it with \
-                     --server-side-decorations"
-                        .to_owned(),
-                ),
-                Some(mode) => {
-                    let mode = match mode {
-                        DecorationsChoice::Client => Some(DecorationMode::ClientSide),
-                        DecorationsChoice::Server => Some(DecorationMode::ServerSide),
-                        DecorationsChoice::App => None,
-                    };
-                    (state.set_decoration_mode(id, mode)).map_err(|err| err.to_string())
-                }
-                None => {
-                    (state.window(id).map(|_| ())).ok_or_else(|| format!("no window with ID {id}"))
-                }
-            };
-            (result, state.commits(id))
+            if !state.server_side_decorations() {
+                let message = "the compositor doesn't offer server-side decorations; start it \
+                               with --server-side-decorations";
+                return (Err(message.to_owned()), None);
+            }
+            let result = state.set_decoration_mode(id, mode);
+            (result.map_err(|err| err.to_string()), state.commits(id))
         })
         .await?;
     result?;
-    if mode.is_some() && !args.settle.no_wait {
-        driver.settle(id, commits).await?;
-    }
-    let mode = driver
-        .run(move |state| state.tessera().decoration_mode(id))
-        .await?;
+    let after = "its decorations were set";
+    let mode = settle_then(
+        driver,
+        id,
+        commits,
+        args.settle.no_wait,
+        after,
+        move |state| state.decoration_mode(id),
+    )
+    .await?;
+    decorations_result(mode)
+}
+
+fn decorations_result(mode: Option<DecorationMode>) -> Outcome {
     json(DecorationsResult {
         mode: mode.map(|mode| {
             match mode {

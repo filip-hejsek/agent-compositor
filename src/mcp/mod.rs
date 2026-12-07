@@ -514,12 +514,16 @@ impl Server {
                 let size = window.and_then(|id| state.screenshot_size(id));
                 let state = state.tessera();
                 let status = state.app_exit(pid);
+                let info = window.and_then(|id| state.window_info(id));
+                // A window that closed while it settled is left to the notes, which
+                // also say it closed
+                let open = info.is_some();
                 notes.forget(|event| match *event {
-                    Event::WindowCreated(id) => Some(id) == window,
+                    Event::WindowCreated(id) => open && Some(id) == window,
                     Event::AppExited { pid: exited, .. } => exited == pid && status.is_some(),
                     _ => false,
                 });
-                (window.and_then(|id| state.window_info(id)), size, status)
+                (info, size, status)
             })
             .await?;
         let output = match (&info, status) {
