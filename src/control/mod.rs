@@ -11,6 +11,7 @@
 //! [`cli`].
 
 use std::{
+    fmt::Write as _,
     fs::{self, DirBuilder, File},
     io::{self, BufWriter},
     os::unix::{fs::DirBuilderExt, net},
@@ -32,7 +33,7 @@ use tokio::{
 };
 
 use crate::{
-    BufferChange, Commit, Damage, Event, SurfaceRole, Tessera, WindowId, WindowInfo,
+    BufferChange, Commit, Damage, Event, OutputStream, SurfaceRole, Tessera, WindowId, WindowInfo,
     driver::{AppSpec, Driver, SETTLE_IDLE, START_POLL, StartError, Stopped},
     state::window_id,
 };
@@ -42,9 +43,9 @@ mod input;
 pub mod protocol;
 
 use protocol::{
-    BufferEntry, ClientEntry, CommitEntry, DamageEntry, EventInfo, EventsArgs, ExitInfo, Request,
-    Response, RunArgs, RunResult, ScreenshotArgs, ScreenshotResult, ViewportEntry, WaitFor,
-    WaitWindowArgs, WindowEntry,
+    AppEntry, BufferEntry, ClientEntry, CommitEntry, DamageEntry, EventInfo, EventsArgs, ExitInfo,
+    LogsArgs, LogsResult, OutputEntry, Request, Response, RunArgs, RunResult, ScreenshotArgs,
+    ScreenshotResult, Stream, ViewportEntry, WaitFor, WaitWindowArgs, WindowEntry,
 };
 
 /// The environment variable that gives the CLI the socket's path. Apps started in the
@@ -53,6 +54,8 @@ pub const SOCKET_ENV: &str = "TESSERA_SOCKET";
 
 /// How often waits check again.
 const WAIT_POLL: Duration = Duration::from_millis(10);
+/// How often `logs --follow` checks for more output.
+const LOGS_POLL: Duration = Duration::from_millis(20);
 
 /// The directory with the sockets of all running compositors.
 pub fn socket_dir() -> Result<PathBuf, String> {
@@ -205,6 +208,8 @@ async fn execute(request: Request, driver: &Driver, write: &mut OwnedWriteHalf) 
         Request::Windows => json(driver.run(|state| windows(state.tessera())).await?),
         Request::Clients => json(driver.run(|state| clients(state.tessera())).await?),
         Request::Run(args) => run(driver, args).await,
+        Request::Apps => json(driver.run(|state| apps(state.tessera())).await?),
+        Request::Logs(args) => logs(driver, args, write).await,
         Request::Screenshot(args) => screenshot(driver, args).await,
         Request::Events(args) => events(driver, args, write).await,
         Request::Close(args) => input::close(driver, args).await,
@@ -310,16 +315,86 @@ async fn run(driver: &Driver, args: RunArgs) -> Outcome {
             pid,
             window: Some(window_entry(info)),
         }),
-        (None, Some(status)) => Err(format!(
-            "pid {pid} exited ({}) without opening a window",
-            protocol::format_exit(&exit_info(status))
-        )
-        .into()),
+        (None, Some(status)) => {
+            let mut message = format!(
+                "pid {pid} exited ({}) without opening a window",
+                protocol::format_exit(&exit_info(status))
+            );
+            if let Some(output) = driver.output_tail(pid).await? {
+                let _ = write!(message, "; its output ended with:\n{output}");
+            }
+            Err(message.into())
+        }
         (None, None) => Err(format!(
             "pid {pid} opened no window within {} s; it is still running",
             args.timeout
         )
         .into()),
+    }
+}
+
+fn apps(state: &Tessera) -> Vec<AppEntry> {
+    (state.apps().into_iter())
+        .map(|app| AppEntry {
+            pid: app.pid,
+            exit: app.exit.map(exit_info),
+            window: state.app_window(app.pid).map(|id| id.0),
+            command: app.command,
+        })
+        .collect()
+}
+
+/// Sends an app's output as `output` lines: what there is, or with `--follow` also
+/// what comes, until its output closes.
+async fn logs(driver: &Driver, args: LogsArgs, write: &mut OwnedWriteHalf) -> Outcome {
+    let deadline = match args.timeout {
+        Some(timeout) => Some(Instant::now() + seconds(timeout)?),
+        None => None,
+    };
+    let pid = args.pid;
+    let wanted = |stream| match stream {
+        OutputStream::Stdout => !args.stderr,
+        OutputStream::Stderr => !args.stdout,
+    };
+    let mut since = 0;
+    let mut dropped = 0;
+    let mut first = true;
+    loop {
+        let mut output = driver
+            .run(move |state| state.tessera().app_output(pid, since))
+            .await?
+            .ok_or_else(|| format!("pid {pid} wasn't started in the compositor"))?;
+        // Text that was forgotten before it was read
+        if let Some(oldest) = output.chunks.first() {
+            dropped += oldest.offset - since;
+        }
+        output.chunks.retain(|chunk| wanted(chunk.stream));
+        // What is there at first; with --follow, everything new is printed after it
+        if let (true, Some(lines)) = (first, args.tail)
+            && output.tail(lines)
+        {
+            dropped = 0;
+        }
+        first = false;
+        for chunk in output.chunks {
+            let entry = OutputEntry {
+                stream: match chunk.stream {
+                    OutputStream::Stdout => Stream::Stdout,
+                    OutputStream::Stderr => Stream::Stderr,
+                },
+                offset: chunk.offset,
+                text: chunk.text,
+            };
+            if send(write, &Response::Output(entry)).await.is_err() {
+                return Err(Failure::Gone);
+            }
+        }
+        since = output.end;
+        let timed_out = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+        if !args.follow || output.closed || timed_out {
+            return json(LogsResult { dropped });
+        }
+        tokio::time::sleep(LOGS_POLL).await;
     }
 }
 

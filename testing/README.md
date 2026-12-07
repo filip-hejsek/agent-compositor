@@ -14,7 +14,7 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
   input tools, `run_actions`, the clipboard and primary selection, the event notes in results, scale 2
   and a large output with scaled-down screenshots against both test apps, and the
   `tessera` CLI with the GTK app (`cli`: input, scroll sources, touch, text input,
-  commit events) and Chromium (`cli_chromium`: swipes, taps and server-side
+  commit events, app output) and Chromium (`cli_chromium`: swipes, taps and server-side
   decorations). Run it after any
   change to input or rendering.
 - `gtk-test-app.c`: a GTK 3 window (menu bar whose File → Dialog opens a dialog,
@@ -62,6 +62,10 @@ with Client(log="run.log") as c:
   `ensure_surface_for_gicon: assertion failed`; `GLYCIN_DISABLE_SANDBOX=1` didn't
   help (glycin 2.2.6). The GTK test app avoids icons by having no title bar, whose
   close button is one. Other GTK apps may crash this way in such containers.
+- `chromium.sh` keeps Chromium's profile in `$TMPDIR` (else `/tmp`), so smoke
+  tests running at the same time (from other checkouts) need different `TMPDIR`s:
+  otherwise Chromium hands over to the other test's browser, and `start_app` gets
+  no window.
 - `chromium.sh` runs the first of `chromium`, `chromium-browser` and `google-chrome`
   on `PATH`, adding `--no-sandbox` as root. Chrome for Testing works too:
   `--disable-infobars` hides its banner, which would move the page down. Chromium's

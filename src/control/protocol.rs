@@ -27,8 +27,19 @@ pub enum Request {
     ///
     /// Prints the process ID and the window. Fails if the program exits
     /// unsuccessfully or opens no window in time. The program runs in this
-    /// directory; its stdout and stderr go to the compositor's log.
+    /// directory; logs prints what it writes to stdout and stderr.
     Run(RunArgs),
+    /// List the apps started in the compositor, one per line
+    ///
+    /// Each one's process ID, whether it is running or how it exited, its first
+    /// window, and its command line.
+    Apps,
+    /// Print what an app started in the compositor wrote to stdout and stderr
+    ///
+    /// Both streams together, in the order the text arrived, exactly as written
+    /// (invalid UTF-8 as U+FFFD). Includes what processes the app started wrote.
+    /// Only the last MiB of each app's output is kept.
+    Logs(LogsArgs),
     /// Save a screenshot of a window, with its popups, as a PNG file
     ///
     /// Full resolution (the output's scale) unless --fit is given. Prints the
@@ -680,6 +691,32 @@ pub struct RunArgs {
 }
 
 #[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LogsArgs {
+    /// The process ID, as run printed it
+    pub pid: u32,
+    /// Only the last N lines
+    #[arg(short = 'n', long, value_name = "N")]
+    #[serde(default)]
+    pub tail: Option<usize>,
+    /// Only stdout
+    #[arg(long, conflicts_with = "stderr")]
+    #[serde(default)]
+    pub stdout: bool,
+    /// Only stderr
+    #[arg(long)]
+    #[serde(default)]
+    pub stderr: bool,
+    /// Keep printing output as it arrives, until every process of the app has exited
+    #[arg(short, long)]
+    #[serde(default)]
+    pub follow: bool,
+    /// With --follow, stop after this many seconds
+    #[arg(long, value_name = "SECONDS", requires = "follow")]
+    #[serde(default)]
+    pub timeout: Option<f64>,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ScreenshotArgs {
     /// The window ID
     pub window: u64,
@@ -778,6 +815,8 @@ fn parse_env(text: &str) -> Result<(String, String), String> {
 pub enum Response {
     /// An event, for `events`.
     Event(EventInfo),
+    /// A piece of an app's output, for `logs`.
+    Output(OutputEntry),
     /// The request is done; its result.
     Ok(Value),
     /// The request failed.
@@ -817,6 +856,43 @@ pub struct RunResult {
     pub pid: u32,
     /// Null with --no-wait.
     pub window: Option<WindowEntry>,
+}
+
+/// An app started in the compositor, as `apps` prints it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AppEntry {
+    pub pid: u32,
+    /// How it exited, or null while it runs.
+    pub exit: Option<ExitInfo>,
+    /// Its first window, if it has opened one that is still open.
+    pub window: Option<u64>,
+    /// The program and its arguments.
+    pub command: Vec<String>,
+}
+
+/// One of an app's output streams.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// A piece of an app's output, all from one stream.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct OutputEntry {
+    pub stream: Stream,
+    /// Where it starts in the app's output: the bytes of both streams before it.
+    pub offset: u64,
+    pub text: String,
+}
+
+/// The result of `logs`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LogsResult {
+    /// How many bytes of output before what was printed are gone, since only the
+    /// last MiB is kept.
+    pub dropped: u64,
 }
 
 /// The result of `screenshot`.
@@ -1038,6 +1114,33 @@ pub fn format_exit(exit: &ExitInfo) -> String {
     }
 }
 
+/// `pid=42 running window=3 command="app --flag 'a b'"`, or with `code=1` or
+/// `signal=9` for an app that exited, leaving out what is unknown.
+pub fn format_app(app: &AppEntry) -> String {
+    let mut line = format!("pid={} ", app.pid);
+    match &app.exit {
+        Some(exit) => line += &format_exit(exit),
+        None => line += "running",
+    }
+    if let Some(window) = app.window {
+        let _ = write!(line, " window={window}");
+    }
+    let command: Vec<String> = app.command.iter().map(|arg| shell_quote(arg)).collect();
+    let _ = write!(line, " command={:?}", command.join(" "));
+    line
+}
+
+/// An argument as a shell would need it: as it is if it has only safe characters,
+/// else in single quotes.
+fn shell_quote(arg: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "_-+=./:,@%".contains(c);
+    if !arg.is_empty() && arg.chars().all(safe) {
+        arg.to_owned()
+    } else {
+        format!("'{}'", arg.replace('\'', r"'\''"))
+    }
+}
+
 /// An event as a line: its type, then its fields as `key=value`.
 pub fn format_event(event: &EventInfo) -> String {
     match event {
@@ -1123,6 +1226,7 @@ pub fn format_result(request: &Request, result: Value) -> Result<String, serde_j
             }
             line
         }),
+        Request::Apps => lines(serde_json::from_value(result)?, format_app),
         Request::Run(_) => {
             let run: RunResult = serde_json::from_value(result)?;
             match run.window {
@@ -1212,7 +1316,7 @@ pub fn format_result(request: &Request, result: Value) -> Result<String, serde_j
         | Request::Key(_)
         | Request::HoldKey(_)
         | Request::Clipboard(ClipboardRequest::Set(_)) => String::new(),
-        Request::Events(_) => String::new(),
+        Request::Events(_) | Request::Logs(_) => String::new(),
         Request::Wait(WaitFor::Window(_)) => format_window(&serde_json::from_value(result)?),
         Request::Wait(WaitFor::Exit(_)) => format_exit(&serde_json::from_value(result)?),
         Request::Wait(WaitFor::Idle(_) | WaitFor::Closed(_)) => String::new(),
@@ -1334,6 +1438,41 @@ mod tests {
         );
         let json = serde_json::to_value(DamageEntry::Buffer([1, 2, 3, 4])).unwrap();
         assert_eq!(json, serde_json::json!({"buffer": [1, 2, 3, 4]}));
+    }
+
+    #[test]
+    fn app_lines() {
+        let mut app = AppEntry {
+            pid: 42,
+            exit: None,
+            window: Some(3),
+            command: vec![
+                "app".into(),
+                "--name=it's".into(),
+                "".into(),
+                "a/b.c".into(),
+            ],
+        };
+        assert_eq!(
+            format_app(&app),
+            r#"pid=42 running window=3 command="app '--name=it'\\''s' '' a/b.c""#
+        );
+        app.exit = Some(ExitInfo {
+            code: None,
+            signal: Some(9),
+        });
+        app.window = None;
+        app.command.truncate(1);
+        assert_eq!(format_app(&app), r#"pid=42 signal=9 command="app""#);
+        let output = Response::Output(OutputEntry {
+            stream: Stream::Stderr,
+            offset: 3,
+            text: "oops\n".into(),
+        });
+        assert_eq!(
+            serde_json::to_string(&output).unwrap(),
+            r#"{"output":{"stream":"stderr","offset":3,"text":"oops\n"}}"#
+        );
     }
 
     #[test]

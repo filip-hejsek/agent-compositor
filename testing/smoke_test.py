@@ -252,6 +252,13 @@ def test_start_app():
         c.call("start_app", program="sh", args=["-c", "sleep 123.25 & exit 0"])
         r = c.call("start_app", program="false")
         check("app that fails", r["structuredContent"]["exit"] == {"code": 1})
+        r = c.call(
+            "start_app", program="sh", args=["-c", "echo no display >&2; exit 2"]
+        )
+        check(
+            "app that fails with output",
+            r["structuredContent"].get("output") == "no display",
+        )
         r = c.call("start_app", program="./no-such-program")
         check("missing program is an error", r.get("isError"))
         start = time.monotonic()
@@ -941,6 +948,24 @@ def test_cli():
         check("wait closed", r.returncode == 0)
         r = tessera("wait", "exit", str(pid))
         check("wait exit", r.stdout.strip() == "code=0")
+        r = tessera("logs", "--stdout", str(pid))
+        logged = r.stdout.splitlines()
+        check(
+            "logs has the app's output",
+            'APP entry "插入cdab"' in logged
+            and "APP button clicked 1" in logged
+            and all(line.startswith("APP ") for line in logged),
+        )
+        r = tessera("logs", "-n", "1", "--stdout", str(pid))
+        check("logs -n", r.stdout.splitlines() == logged[-1:])
+        r = tessera("apps")
+        check(
+            "apps",
+            any(
+                re.fullmatch(rf'pid={pid} code=0 command="/\S*/gtk-test-app"', line)
+                for line in r.stdout.splitlines()
+            ),
+        )
 
         out, _ = events.communicate(timeout=20)
         print(out)

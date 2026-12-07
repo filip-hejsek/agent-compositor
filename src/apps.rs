@@ -4,8 +4,9 @@
 use std::{
     collections::HashMap,
     io,
-    os::fd::AsFd,
+    os::fd::OwnedFd,
     process::{Command, ExitStatus},
+    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
@@ -20,6 +21,7 @@ use smithay::{
 
 use crate::{
     Tessera,
+    app_output::{self, AppOutput, OutputBuffer},
     state::{Event, WindowId, window_id},
 };
 
@@ -41,6 +43,9 @@ pub(crate) struct Apps {
 
 struct StartedApp {
     pid: u32,
+    /// The program and its arguments.
+    command: Vec<String>,
+    output: Arc<Mutex<OutputBuffer>>,
     /// The app's process and everything it started. Dropping it terminates them.
     _tree: Tree,
     token: XdgActivationToken,
@@ -64,8 +69,9 @@ impl Tessera {
     /// Starts an app, usually made with [`Tessera::command`], and returns its process
     /// ID.
     ///
-    /// The app's stdin is `/dev/null` and its stdout goes to stderr, because a
-    /// driver's stdin and stdout are usually its connection. It gets an
+    /// The app's stdin is `/dev/null`. Its stdout and stderr are captured, for
+    /// [`Tessera::app_output`], and copied to the compositor's stderr, since a
+    /// driver's stdout is usually its connection. It gets an
     /// activation token (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`), which
     /// [`Tessera::app_window`] uses to find its window. Only the command's program,
     /// arguments, environment changes and working directory are used.
@@ -85,14 +91,22 @@ impl Tessera {
         let (token, _) = self.activation_state.create_external_token(None);
         let token = token.clone();
 
-        let stderr = io::stderr().as_fd().try_clone_to_owned()?;
+        let args = (std::iter::once(command.get_program()).chain(command.get_args()))
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let (stdout, stdout_writer) = io::pipe()?;
+        let (stderr, stderr_writer) = io::pipe()?;
         let mut command = proctree::Command::from(&command);
         command
             .env("XDG_ACTIVATION_TOKEN", token.as_str())
             .env("DESKTOP_STARTUP_ID", token.as_str())
             .stdin(Stdio::Null)
-            .stdout(Stdio::Fd(stderr));
-        let mut tree = match self.apps.supervisor.spawn(&mut command) {
+            .stdout(Stdio::Fd(OwnedFd::from(stdout_writer)))
+            .stderr(Stdio::Fd(OwnedFd::from(stderr_writer)));
+        let spawned = self.apps.supervisor.spawn(&mut command);
+        // Close the pipes' write ends here, so they close when the app's processes do
+        drop(command);
+        let mut tree = match spawned {
             Ok(tree) => tree,
             Err(err) => {
                 self.activation_state.remove_token(&token);
@@ -103,6 +117,8 @@ impl Tessera {
         let mut events = tree.take_events().expect("a new tree has its events");
         self.apps.started.push(StartedApp {
             pid,
+            command: args,
+            output: app_output::capture(stdout, stderr),
             _tree: tree,
             token,
             first_window: self.next_window_id(),
@@ -128,6 +144,31 @@ impl Tessera {
     /// running (or wasn't started with it).
     pub fn app_exit(&self, pid: u32) -> Option<ExitStatus> {
         self.apps.exits.get(&pid).copied()
+    }
+
+    /// What an app started with [`Tessera::spawn`] has written to stdout and stderr,
+    /// from offset `since` on (0 for all of it), or `None` if it wasn't started with
+    /// it. Only the newest [`OUTPUT_LIMIT`](crate::OUTPUT_LIMIT) bytes are kept, so
+    /// the output may start later. Invalid UTF-8 becomes U+FFFD.
+    ///
+    /// The output includes that of every process the app started that kept its
+    /// stdout or stderr. It is read by threads, so it may lag a little behind what
+    /// the app wrote, also after the app exited: it is complete once
+    /// [`AppOutput::closed`].
+    pub fn app_output(&self, pid: u32, since: u64) -> Option<AppOutput> {
+        let app = self.apps.started.iter().rfind(|app| app.pid == pid)?;
+        Some(app.output.lock().unwrap().read(since))
+    }
+
+    /// The apps started with [`Tessera::spawn`], oldest first.
+    pub fn apps(&self) -> Vec<AppInfo> {
+        (self.apps.started.iter())
+            .map(|app| AppInfo {
+                pid: app.pid,
+                command: app.command.clone(),
+                exit: self.apps.exits.get(&app.pid).copied(),
+            })
+            .collect()
     }
 
     /// Records the exit of a started app.
@@ -182,6 +223,16 @@ impl Tessera {
     pub(crate) fn forget_app_window(&mut self, id: WindowId) {
         self.apps.activated.remove(&id);
     }
+}
+
+/// An app started with [`Tessera::spawn`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppInfo {
+    pub pid: u32,
+    /// The program and its arguments, as given.
+    pub command: Vec<String>,
+    /// How it exited, or `None` while it runs.
+    pub exit: Option<ExitStatus>,
 }
 
 /// Whether `pid` is `ancestor` or one of its descendants, by the parent chain in

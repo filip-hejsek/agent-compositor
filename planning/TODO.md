@@ -29,8 +29,6 @@ input and clipboard commands. Next:
 
 - Recording (`Tessera::record_window`): a PNG per frame plus a JSON line with its
   damage and time.
-- App output: `run` could write the app's stdout and stderr to a file; today they
-  go to the compositor's log, which the agent can't see.
 - Open question: IDs for MCP screenshots too (in their text line), so a script can
   use coordinates from a screenshot the agent saw inline, rather than taking another
   with the CLI and reading the file.

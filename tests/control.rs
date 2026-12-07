@@ -127,6 +127,46 @@ fn cli() {
             .fails(&["run", "/nonexistent"])
             .contains("cannot start")
     );
+    let error = server.fails(&["run", "sh", "-c", "echo 'no display' >&2; exit 1"]);
+    assert!(
+        error.contains("without opening a window; its output ended with:\nno display\n"),
+        "{error}"
+    );
+
+    // Apps' output, both streams in the order written (the pauses let the reading
+    // threads take each in turn)
+    let script = "echo out; sleep 0.1; echo err >&2; sleep 0.1; printf 'ř'";
+    let started = server.ok(&["run", "--no-wait", "sh", "-c", script]);
+    let pid = started.trim().strip_prefix("pid=").expect(&started);
+    assert_eq!(server.ok(&["wait", "exit", pid]), "code=0\n");
+    assert_eq!(server.ok(&["logs", pid]), "out\nerr\nř");
+    assert_eq!(server.ok(&["logs", "--stderr", pid]), "err\n");
+    assert_eq!(server.ok(&["logs", "--stdout", "-n", "1", pid]), "ř");
+    assert_eq!(server.ok(&["logs", "-n", "2", pid]), "err\nř");
+    assert_eq!(server.ok(&["logs", "-n", "0", pid]), "");
+    assert_eq!(
+        server.ok(&["--json", "logs", "-n", "1", pid]),
+        "{\"stream\":\"stdout\",\"offset\":8,\"text\":\"ř\"}\n{\"dropped\":0}\n"
+    );
+    let apps = server.ok(&["apps"]);
+    assert!(
+        apps.contains(&format!("pid={pid} code=0 command=\"sh -c 'echo out; ")),
+        "{apps}"
+    );
+    assert!(server.fails(&["logs", "1"]).contains("wasn't started"));
+    assert_eq!(
+        server.cli(&["logs", "1", "--timeout", "1"]).status.code(),
+        Some(2)
+    );
+    // Following until every process has exited, or until the timeout
+    let started = server.ok(&["run", "--no-wait", "sh", "-c", "echo a; sleep 0.3; echo b"]);
+    let pid = started.trim().strip_prefix("pid=").expect(&started);
+    assert_eq!(server.ok(&["logs", "-f", pid]), "a\nb\n");
+    let started = server.ok(&["run", "--no-wait", "sh", "-c", "echo a; exec sleep 10"]);
+    let pid = started.trim().strip_prefix("pid=").expect(&started);
+    let start = Instant::now();
+    assert_eq!(server.ok(&["logs", "-f", "--timeout", "0.5", pid]), "a\n");
+    assert!(start.elapsed() < Duration::from_secs(5));
 
     assert!(
         server

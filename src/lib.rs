@@ -10,8 +10,9 @@
 //! screenshots needs on top, and the MCP server ([`mcp`]) is built on it, with the
 //! control socket and `tessera` CLI ([`control`]) next to it.
 //!
-//! Apps are started with [`Tessera::spawn`], which reports their exits as events and
-//! lets [`Tessera::app_window`] find their windows.
+//! Apps are started with [`Tessera::spawn`], which reports their exits as events,
+//! captures their output ([`Tessera::app_output`]) and lets [`Tessera::app_window`]
+//! find their windows.
 //!
 //! Input goes to one window at a time: [`Tessera::focus_window`] gives it keyboard
 //! focus and [`Tessera::pointer_move`] puts the pointer in it. Buttons, scrolling and
@@ -26,6 +27,7 @@
 #![allow(irrefutable_let_patterns)]
 
 pub mod agent;
+mod app_output;
 mod apps;
 mod clients;
 mod clipboard;
@@ -50,6 +52,8 @@ mod state;
 mod text_input;
 mod touch;
 
+pub use app_output::{AppOutput, OUTPUT_LIMIT, OutputChunk, OutputStream};
+pub use apps::AppInfo;
 pub use clients::{ClientId, ClientInfo, ClientState};
 pub use clipboard::{ClipboardError, ClipboardText, Selection, read_clipboard};
 pub use commits::{BufferChange, Commit, Damage, SurfaceBuffer, SurfaceRole, Viewport};

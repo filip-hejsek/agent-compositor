@@ -40,6 +40,12 @@ pub(crate) const START_POLL: Duration = Duration::from_millis(20);
 /// because apps often draw a few times while they start.
 pub(crate) const START_SETTLE_MAX: Duration = Duration::from_secs(2);
 
+/// How long to wait for the rest of an app's output after it exited, and how much of
+/// its end failures show.
+const OUTPUT_CLOSE_WAIT: Duration = Duration::from_millis(200);
+const OUTPUT_TAIL_LINES: usize = 20;
+const OUTPUT_TAIL_BYTES: usize = 2000;
+
 /// A piece of work for the compositor thread.
 pub(crate) type Job = Box<dyn FnOnce(&mut Agent) + Send>;
 
@@ -226,6 +232,37 @@ impl Driver {
             "app started"
         );
         Ok(Started { pid, window })
+    }
+
+    /// The end of what an app wrote to stdout and stderr, for telling why it failed:
+    /// its last lines, at most `OUTPUT_TAIL_BYTES`, without the final newline, or
+    /// `None` if it wrote nothing. Waits a moment for the output to close, so that
+    /// it is complete after the app exited.
+    pub(crate) async fn output_tail(&self, pid: u32) -> Result<Option<String>, Stopped> {
+        let start = Instant::now();
+        loop {
+            let output = self
+                .run(move |state| state.tessera().app_output(pid, 0))
+                .await?;
+            let Some(mut output) = output else {
+                return Ok(None);
+            };
+            if output.closed || start.elapsed() >= OUTPUT_CLOSE_WAIT {
+                output.tail(OUTPUT_TAIL_LINES);
+                let text: String = output.chunks.iter().map(|chunk| &*chunk.text).collect();
+                let text = text.trim_end_matches('\n');
+                let mut cut = text.len().saturating_sub(OUTPUT_TAIL_BYTES);
+                while !text.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                return Ok(match cut {
+                    _ if text.is_empty() => None,
+                    0 => Some(text.to_owned()),
+                    _ => Some(format!("…{}", &text[cut..])),
+                });
+            }
+            tokio::time::sleep(SETTLE_POLL).await;
+        }
     }
 
     /// Waits for a window that has just drawn for the first time (with `commits` read

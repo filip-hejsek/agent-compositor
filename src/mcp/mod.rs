@@ -80,8 +80,8 @@ that opened or closed and apps that exited since the previous result.";
 const CLI_INSTRUCTIONS: [&str; 2] = [
     "\n\nThe command-line tool ",
     " works on the same windows from a shell, for scripts: start an app you just \
-     built, send input, wait for windows, save screenshots to files, follow events. \
-     Run it with help to see its commands.",
+     built, send input, wait for windows, save screenshots to files, follow events, \
+     read apps' stdout and stderr. Run it with help to see its commands.",
 ];
 
 /// The most windows `preview_windows` shows images of in one call, to keep the
@@ -101,7 +101,7 @@ const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(2);
 /// `TESSERA_SOCKET`.
 ///
 /// Logs must not go to stdout. Programs started by the compositor get `/dev/null` as
-/// stdin, and their stdout goes to stderr.
+/// stdin, and their stdout and stderr are captured and copied to stderr.
 pub fn run_stdio(config: Config, image_limits: ImageLimits) -> Result<(), Box<dyn Error>> {
     let mut event_loop: EventLoop<Agent> = EventLoop::try_new()?;
     let display: Display<Tessera> = Display::new()?;
@@ -278,6 +278,10 @@ struct StartAppResult {
     /// How the program exited, if it did while start_app waited. A program that
     /// fails exits before opening a window.
     exit: Option<ExitInfo>,
+    /// The last lines the program wrote to stdout and stderr, if it exited without a
+    /// window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -571,10 +575,15 @@ impl Server {
                 (window.and_then(|id| state.window_info(id)), size, status)
             })
             .await?;
+        let output = match (&info, status) {
+            (None, Some(_)) => self.driver.output_tail(pid).await?,
+            _ => None,
+        };
         Ok(StartAppResult {
             pid,
             window: info.map(|info| window_entry(info, size)),
             exit: status.map(ExitInfo::from),
+            output,
         })
     }
 

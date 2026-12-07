@@ -108,7 +108,9 @@ App exited: pid=4242 code=1
 `XDG_RUNTIME_DIR` must be set, because the Wayland socket is created there.
 Programs started by the compositor get `WAYLAND_DISPLAY` pointing at it,
 `TESSERA_SOCKET` (see below) and an xdg-activation token, which tells their windows apart from other apps'. Their stdin
-is `/dev/null` and their stdout goes to the compositor's stderr. When the compositor
+is `/dev/null`; their stdout and stderr are kept for `tessera logs` (the last MiB of
+each app) and copied to the compositor's stderr. When `start_app` finds that an app
+exited without a window, its result ends with the app's last lines. When the compositor
 exits, they and every process they started (even detached ones) get `SIGTERM`, and
 `SIGKILL` two seconds later.
 
@@ -126,6 +128,7 @@ tessera click 3 --at 120,40 && tessera type 3 "hello" && tessera key 3 Return
 tessera screenshot 3 -o /tmp/after.png          # id=1 path="/tmp/after.png" size=...
 tessera click 3 --at 240,80 --screenshot 1      # in that screenshot's pixels
 tessera events --window 3          # one line per event, until interrupted
+tessera logs 4242 -n 20            # the app's last lines of stdout and stderr
 tessera --json windows | jq '.[].title'
 ```
 
@@ -133,6 +136,7 @@ tessera --json windows | jq '.[].title'
 | --- | --- |
 | `windows`, `clients` | List the open windows or the clients, one per line. |
 | `run PROGRAM [ARGS]...` | Starts a program in the current directory (`-e NAME=VALUE` adds variables) and waits for its first window to draw and settle; fails if none does within `--timeout` seconds (default 5). `--no-wait` returns at once. |
+| `apps`, `logs PID` | List the apps started in the compositor (PID, running or exit status, first window, command line), or print what one wrote to stdout and stderr, exactly as written: `--stdout` or `--stderr` for one stream, `-n N` for the last lines, `--follow` to go on until every process of the app has exited (or `--timeout`). |
 | `screenshot WINDOW -o FILE` | Saves a PNG of the window at full resolution, or scaled down to the MCP screenshot limits with `--fit`, and prints its ID for `--screenshot`. It doesn't change which screenshot the MCP tools' coordinates refer to. |
 | `click`, `move`, `drag`, `mouse-down`, `mouse-up`, `scroll WINDOW DIRECTION [CLICKS]` | Pointer input at `--at X,Y` (`--from`, `--to` for `drag`), or where the pointer last was in the window. `--button`, `--count`, `--mods ctrl+shift`. |
 | `scroll ... --source finger` | Touchpad scrolling: `--pixels` (15 per click by default) in `--steps` frames 10 ms apart, then a stop, after which apps may scroll on kinetically (`--no-stop` leaves it out). Also `continuous` and `wheel-tilt`; `--steps N` splits wheel clicks as a high-resolution wheel does; `--natural`. |

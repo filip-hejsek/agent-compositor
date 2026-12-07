@@ -94,7 +94,7 @@ fn start(state: &mut Tessera, args: &str) -> Result<(), String> {
     let program = args.next().ok_or("usage: start <program> [args...]")?;
 
     // The program doesn't read our commands or write into our output: spawn gives it
-    // /dev/null as stdin and stderr as stdout
+    // /dev/null as stdin and captures its stdout and stderr, copying them to stderr
     let mut command = state.command(program);
     command.args(args);
     let pid = state

@@ -39,7 +39,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The code started as a copy of Smithay's `smallvil` example, stripped down: no winit
   backend, no input handling, no stacking window manager.
 - The compositor (`Tessera`) is a library with a small API: `command()`, `spawn()`,
-  `app_exit()`, `app_window()`, `insert_client()`, `clients()`, `set_clipboard()`,
+  `app_exit()`, `app_window()`, `app_output()`, `apps()`, `insert_client()`, `clients()`, `set_clipboard()`,
   `request_clipboard()`, `take_events()`, `window_info()`, `commits()`,
   `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
   `dismiss_popups()`, `refresh()`, `now()`, `advance_clock()`, `send_frames()`,
@@ -526,9 +526,22 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 ## Apps
 
 - Apps are started by `Tessera::spawn`, for every driver. They get
-  `WAYLAND_DISPLAY` pointing at the compositor. Their stdin is `/dev/null` and their
-  stdout goes to the compositor's stderr, because the compositor's stdin and stdout
-  belong to the driver (the MCP connection).
+  `WAYLAND_DISPLAY` pointing at the compositor. Their stdin is `/dev/null`, because
+  the compositor's stdin and stdout belong to the driver (the MCP connection).
+- Apps' stdout and stderr are captured (`Tessera::app_output`): a pipe each, read by
+  a thread each, which also copies the bytes to the compositor's stderr, so the log
+  keeps them (the smoke test reads the GTK app's lines there). The text is kept per
+  app as chunks in arrival order, one per run of a stream, with offsets counting
+  both streams' bytes, so a reader can go on from where it stopped. The order
+  between the streams is the reading threads', exact only when the app pauses
+  between writing to one and the other; one pipe for both would keep the order but
+  lose the stream. Decoded as UTF-8 while read (invalid bytes as U+FFFD, characters
+  split between reads joined), so readers deal in text. Only the newest 1 MiB per
+  app is kept (`OUTPUT_LIMIT`), cut at a character boundary, since the latest output
+  matters most when an app misbehaves. The output is complete once both pipes are
+  closed (`AppOutput::closed`): every process of the tree has exited, the shim last.
+  Rejected: output as events, one per write of every app, which every driver would
+  get (as with commits).
 - Each app runs in a process tree of the `proctree` crate (below), which contains
   every process it starts. A thread per app reads the tree's events and sends the
   app's exit status over a calloop channel, which queues `Event::AppExited` and
@@ -545,7 +558,10 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   returns it, so the agent can take a screenshot at once. It returns early if the
   process exits unsuccessfully; a successful exit doesn't end the wait, since the
   app may have handed over to a running instance. The result has `pid`, `window`
-  (null if none yet) and `exit` (null if still running). Measured: GTK test app
+  (null if none yet) and `exit` (null if still running), and, if it exited without a
+  window, `output`: the end of its output (the last 20 lines, at most 2000 bytes),
+  after waiting up to 200 ms for its pipes to close, so the agent sees why it failed.
+  The CLI's `run` adds the same to its error. Measured: GTK test app
   0.3–0.5 s, Chromium 0.7–0.8 s, a handover 0.5 s.
 - An app's window is, of the windows created since it was started: the first one
   activated with its xdg-activation token, or else the first one whose client is
@@ -675,6 +691,15 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (`SETTLE_IDLE`); `wait closed`; `wait exit`, only for apps started in the
   compositor, since only their statuses are known. Waits poll every 10 to 20 ms and
   fail after `--timeout` (10 s by default).
+- `logs PID` prints an app's output exactly as written, both streams together
+  (`--stdout` or `--stderr` for one), `-n N` its last lines, and with `--follow` what
+  comes after, polling every 20 ms until the output closes or `--timeout`. The server
+  streams it as `{"output": …}` lines (stream, offset, text; with `--json`, the CLI
+  prints them as JSON lines), then a result with the bytes forgotten before what was
+  printed, which the CLI warns about on stderr. `apps` lists the started apps: PID,
+  `running` or the exit, first window, and the command line, shell-quoted. Both take
+  only apps started in the compositor (by `run` or `start_app`), whose output is
+  captured.
 - The core's testing features: `device list|add|remove`; `touch WINDOW CHANGE...`
   (`down:ID@X,Y`, `move:ID@X,Y`, `up:ID`, one frame per command, so a gesture
   spans commands), `tap`, `swipe` (10 ms steps, like `drag`) and `touch-cancel`;

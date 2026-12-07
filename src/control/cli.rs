@@ -19,8 +19,8 @@ use clap::{Parser, Subcommand};
 use super::{
     SOCKET_ENV,
     protocol::{
-        ClipboardRequest, ClipboardResult, ClipboardSetArgs, Request, Response, TextArgs,
-        format_event, format_result,
+        ClipboardRequest, ClipboardResult, ClipboardSetArgs, LogsResult, Request, Response,
+        TextArgs, format_event, format_result,
     },
     socket_dir,
 };
@@ -106,6 +106,14 @@ fn run(cli: Cli) -> Result<(), Error> {
         match response {
             Response::Event(event) if cli.json => print(&to_json(&event)?)?,
             Response::Event(event) => print(&format_event(&event))?,
+            Response::Output(output) if cli.json => print(&to_json(&output)?)?,
+            // Exactly as written, at once, even without a newline
+            Response::Output(output) => {
+                let mut stdout = std::io::stdout();
+                (stdout.write_all(output.text.as_bytes()))
+                    .and_then(|()| stdout.flush())
+                    .map_err(|_| Error::Output)?;
+            }
             Response::Ok(value) if cli.json => {
                 if !value.is_null() {
                     print(&to_json(&value)?)?;
@@ -128,6 +136,17 @@ fn run(cli: Cli) -> Result<(), Error> {
                     // Exactly as it is
                     return (std::io::stdout().write_all(clipboard.text.as_bytes()))
                         .map_err(|_| Error::Output);
+                }
+                if let Request::Logs(_) = request {
+                    let logs: LogsResult = serde_json::from_value(value).map_err(bad)?;
+                    if logs.dropped > 0 {
+                        eprintln!(
+                            "tessera: the first {} bytes of output are gone; only the last \
+                             MiB is kept",
+                            logs.dropped
+                        );
+                    }
+                    return Ok(());
                 }
                 let text = format_result(&request, value).map_err(bad)?;
                 if !text.is_empty() {
