@@ -22,7 +22,7 @@ use super::{Server, tool_error};
 use crate::{
     MouseButton, WindowId,
     agent::{Agent, Position},
-    driver::{Input, Outcome},
+    driver::{Input, Outcome, ScrollStyle},
 };
 
 /// Steps of the pointer between the ends of a drag.
@@ -377,6 +377,7 @@ impl Action {
                     at: at(params.coordinate),
                     axis,
                     steps: sign * params.scroll_amount as i32,
+                    style: ScrollStyle::default(),
                     modifiers: params.text.clone(),
                 }
             }

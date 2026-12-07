@@ -164,6 +164,42 @@ fn cli() {
     ] {
         assert_eq!(server.cli(args).status.code(), Some(2), "tessera {args:?}");
     }
+    // Devices, touch and text input
+    assert_eq!(server.ok(&["device", "list"]), "pointer\nkeyboard\n");
+    let error = server.fails(&["tap", "1", "--at", "1,1"]);
+    assert!(error.contains("no window with ID 1"), "{error}");
+    server.ok(&["device", "add", "touch"]);
+    server.ok(&["device", "remove", "pointer"]);
+    assert_eq!(
+        server.ok(&["--json", "device", "list"]),
+        "[\"keyboard\",\"touch\"]\n"
+    );
+    server.ok(&["touch-cancel"]);
+    server.ok(&["device", "remove", "touch"]);
+    assert!(server.fails(&["touch-cancel"]).contains("no touch"));
+    server.ok(&["device", "add", "pointer"]);
+    assert_eq!(server.ok(&["text-input"]), "none\n");
+    assert_eq!(server.ok(&["--json", "text-input"]), "");
+    assert!(
+        server
+            .fails(&["decorations", "1", "server"])
+            .contains("--server-side-decorations")
+    );
+    assert!(server.fails(&["decorations", "1"]).contains("no window"));
+    assert!(
+        server
+            .fails(&["scroll", "1", "down", "--pixels", "50"])
+            .contains("finger")
+    );
+    for args in [
+        &["touch", "1", "down:1"][..],
+        &["touch", "1"],
+        &["preedit", "1", "ab", "--cursor", "1", "--no-cursor"],
+        &["scroll", "1", "down", "--source", "sideways"],
+    ] {
+        assert_eq!(server.cli(args).status.code(), Some(2), "tessera {args:?}");
+    }
+
     assert!(server.fails(&["clipboard", "get"]).contains("empty"));
     server.ok(&["clipboard", "set", "a\nb"]);
     assert_eq!(server.ok(&["clipboard", "get"]), "a\nb");

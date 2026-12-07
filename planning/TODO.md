@@ -27,9 +27,8 @@ the agent layer. Next candidates:
 The `tessera` CLI and its socket are built (see DECISIONS.md), with the window,
 input and clipboard commands. Next:
 
-- The core's testing features: devices, touch, scroll sources, decoration mode,
-  text input and preedit, commit reports (in `events`), recording (a PNG per frame
-  plus a JSON line with its damage and time).
+- Recording (`Tessera::record_window`): a PNG per frame plus a JSON line with its
+  damage and time.
 - App output: `run` could write the app's stdout and stderr to a file; today they
   go to the compositor's log, which the agent can't see.
 - Open question: IDs for MCP screenshots too (in their text line), so a script can
@@ -62,8 +61,6 @@ input and clipboard commands. Next:
   filter option). To investigate: sharing one clipboard and primary selection
   between the seats, which the protocol allows when each client sees only one
   seat, but Smithay's selection state is per seat.
-- MCP tools for the rest of text input: which kind of field is focused (purpose,
-  such as password), and composing text (preedit) as an input method does.
 
 ## MCP server
 

@@ -32,7 +32,7 @@ use tokio::{
 };
 
 use crate::{
-    Event, Tessera, WindowId, WindowInfo,
+    BufferChange, Commit, Damage, Event, SurfaceRole, Tessera, WindowId, WindowInfo,
     driver::{AppSpec, Driver, SETTLE_IDLE, START_POLL, StartError, Stopped},
     state::window_id,
 };
@@ -42,8 +42,9 @@ mod input;
 pub mod protocol;
 
 use protocol::{
-    ClientEntry, EventInfo, EventsArgs, ExitInfo, Request, Response, RunArgs, RunResult,
-    ScreenshotArgs, ScreenshotResult, WaitFor, WaitWindowArgs, WindowEntry,
+    BufferEntry, ClientEntry, CommitEntry, DamageEntry, EventInfo, EventsArgs, ExitInfo, Request,
+    Response, RunArgs, RunResult, ScreenshotArgs, ScreenshotResult, ViewportEntry, WaitFor,
+    WaitWindowArgs, WindowEntry,
 };
 
 /// The environment variable that gives the CLI the socket's path. Apps started in the
@@ -215,6 +216,14 @@ async fn execute(request: Request, driver: &Driver, write: &mut OwnedWriteHalf) 
         Request::MouseDown(args) => input::mouse_button(driver, args, ButtonState::Pressed).await,
         Request::MouseUp(args) => input::mouse_button(driver, args, ButtonState::Released).await,
         Request::Scroll(args) => input::scroll(driver, args).await,
+        Request::Touch(args) => input::touch(driver, args).await,
+        Request::Tap(args) => input::tap(driver, args).await,
+        Request::Swipe(args) => input::swipe(driver, args).await,
+        Request::TouchCancel => input::touch_cancel(driver).await,
+        Request::Device(request) => input::device(driver, request).await,
+        Request::Preedit(args) => input::preedit(driver, args).await,
+        Request::TextInput(args) => input::text_input(driver, args).await,
+        Request::Decorations(args) => input::decorations(driver, args).await,
         Request::Type(args) => input::text(driver, args, false).await,
         Request::Insert(args) => input::text(driver, args, true).await,
         Request::Key(args) => input::key(driver, args).await,
@@ -356,7 +365,12 @@ async fn events(driver: &Driver, args: EventsArgs, write: &mut OwnedWriteHalf) -
         Some(timeout) => Some(Instant::now() + seconds(timeout)?),
         None => None,
     };
-    let mut events = driver.events.subscribers.subscribe();
+    let subscribers = driver.events.subscribers.clone();
+    let commits = args.commits;
+    // On the compositor thread, so that commit reports start before the next event
+    let mut events = driver
+        .run(move |state| subscribers.subscribe(state.tessera_mut(), commits))
+        .await?;
     loop {
         let event = match deadline {
             Some(deadline) => match tokio::time::timeout_at(deadline.into(), events.recv()).await {
@@ -498,38 +512,127 @@ async fn wait_exit(driver: &Driver, pid: u32, timeout: Duration) -> Outcome {
 
 /// The connections following events (`events`).
 #[derive(Clone, Default)]
-pub(crate) struct Subscribers(Arc<Mutex<Vec<mpsc::UnboundedSender<EventInfo>>>>);
+pub(crate) struct Subscribers(Arc<Mutex<Vec<Subscriber>>>);
+
+struct Subscriber {
+    sender: mpsc::UnboundedSender<EventInfo>,
+    /// Whether it wants commits (`--commits`).
+    commits: bool,
+}
 
 impl Subscribers {
-    fn subscribe(&self) -> mpsc::UnboundedReceiver<EventInfo> {
+    /// Adds a subscriber, turning on commit reports if it wants commits.
+    fn subscribe(&self, state: &mut Tessera, commits: bool) -> mpsc::UnboundedReceiver<EventInfo> {
         let (sender, receiver) = mpsc::unbounded_channel();
-        self.0.lock().unwrap().push(sender);
+        self.0.lock().unwrap().push(Subscriber { sender, commits });
+        if commits {
+            state.report_commits(true);
+        }
         receiver
     }
 
-    /// Sends an event to every subscriber, dropping those that are gone. Runs on the
-    /// compositor thread, since describing an event needs the compositor.
+    /// Sends an event to every subscriber that wants it, dropping those that are
+    /// gone. Runs on the compositor thread, since describing an event needs the
+    /// compositor.
     pub(crate) fn publish(&self, state: &Tessera, event: &Event) {
         let mut subscribers = self.0.lock().unwrap();
         if subscribers.is_empty() {
             return;
         }
-        let info = match *event {
-            Event::WindowCreated(id) => match state.window_info(id) {
+        let info = match event {
+            Event::WindowCreated(id) => match state.window_info(*id) {
                 Some(info) => EventInfo::WindowCreated(window_entry(info)),
                 None => return,
             },
             Event::WindowTitleChanged(id) => EventInfo::TitleChanged {
                 id: id.0,
-                title: state.window_info(id).and_then(|info| info.title),
+                title: state.window_info(*id).and_then(|info| info.title),
             },
             Event::WindowDestroyed(id) => EventInfo::WindowClosed { id: id.0 },
             Event::AppExited { pid, status } => EventInfo::AppExited {
-                pid,
-                exit: exit_info(status),
+                pid: *pid,
+                exit: exit_info(*status),
             },
-            Event::Committed(_) | Event::Frame(_) => return,
+            Event::Committed(commit) => EventInfo::Committed(commit_entry(commit)),
+            Event::Frame(_) => return,
         };
-        subscribers.retain(|subscriber| subscriber.send(info.clone()).is_ok());
+        let commit = matches!(info, EventInfo::Committed(_));
+        subscribers.retain(|subscriber| {
+            let wanted = subscriber.commits || !commit;
+            !wanted || subscriber.sender.send(info.clone()).is_ok()
+        });
+    }
+
+    /// Turns commit reports off when no subscriber wants them any more. Runs on the
+    /// compositor thread after each batch of events.
+    pub(crate) fn update_reports(&self, state: &mut Tessera) {
+        let mut subscribers = self.0.lock().unwrap();
+        subscribers.retain(|subscriber| !subscriber.sender.is_closed());
+        if !subscribers.iter().any(|subscriber| subscriber.commits) {
+            state.report_commits(false);
+        }
+    }
+}
+
+fn commit_entry(commit: &Commit) -> CommitEntry {
+    use smithay::{reexports::wayland_server::Resource, utils::Transform};
+    let role = match commit.role {
+        SurfaceRole::Toplevel => "toplevel",
+        SurfaceRole::Popup => "popup",
+        SurfaceRole::Subsurface => "subsurface",
+        SurfaceRole::Cursor => "cursor",
+        SurfaceRole::Other(Some(name)) => name,
+        SurfaceRole::Other(None) => "none",
+    };
+    let buffer = match commit.buffer {
+        BufferChange::Kept => "kept",
+        BufferChange::Attached => "attached",
+        BufferChange::Removed => "removed",
+    };
+    let current_buffer = commit.current_buffer.map(|buffer| BufferEntry {
+        size: [buffer.size.w, buffer.size.h],
+        scale: buffer.scale,
+        transform: match buffer.transform {
+            Transform::Normal => "normal",
+            Transform::_90 => "90",
+            Transform::_180 => "180",
+            Transform::_270 => "270",
+            Transform::Flipped => "flipped",
+            Transform::Flipped90 => "flipped-90",
+            Transform::Flipped180 => "flipped-180",
+            Transform::Flipped270 => "flipped-270",
+        }
+        .to_owned(),
+        viewport: buffer.viewport.map(|viewport| ViewportEntry {
+            source: [
+                viewport.source.loc.x,
+                viewport.source.loc.y,
+                viewport.source.size.w,
+                viewport.source.size.h,
+            ],
+            size: [viewport.size.w, viewport.size.h],
+        }),
+    });
+    let damage = (commit.damage.iter())
+        .map(|damage| match *damage {
+            Damage::Surface(rect) => {
+                DamageEntry::Surface([rect.loc.x, rect.loc.y, rect.size.w, rect.size.h])
+            }
+            Damage::Buffer(rect) => {
+                DamageEntry::Buffer([rect.loc.x, rect.loc.y, rect.size.w, rect.size.h])
+            }
+        })
+        .collect();
+    CommitEntry {
+        window: commit.window.map(|id| id.0),
+        client: (commit.surface.client())
+            .and_then(|client| crate::clients::client_id(&client))
+            .map(|id| id.0),
+        surface: commit.surface.id().protocol_id(),
+        role: role.to_owned(),
+        buffer: buffer.to_owned(),
+        current_buffer,
+        damage,
+        time: commit.time.as_secs_f64(),
     }
 }

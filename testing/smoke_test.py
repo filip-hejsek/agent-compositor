@@ -3,7 +3,10 @@
 Run from anywhere, after `cargo build` (see README.md); it builds gtk-test-app when the
 binary is missing or older than its source:
 
-    python3 testing/smoke_test.py [start_app|gtk|chromium|preview|windows|notes|batch|clipboard|scale|cli]...
+    python3 testing/smoke_test.py [TEST]...
+
+with tests start_app, gtk, chromium, preview, windows, notes, batch, clipboard,
+scale, cli and cli_chromium (all by default).
 
 Coordinates are hard-coded for the test apps' layouts; if a check fails, look at the
 screenshots this saves in the current directory.
@@ -785,7 +788,7 @@ def test_cli():
             "the instructions point at the CLI", TESSERA.split("/")[-1] in instructions
         )
         events = subprocess.Popen(
-            [TESSERA, "events", "--timeout", "8"],
+            [TESSERA, "events", "--timeout", "20"],
             cwd=HERE,
             stdout=subprocess.PIPE,
             text=True,
@@ -846,6 +849,58 @@ def test_cli():
         check("clipboard set", 'APP entry "pasted"' in app_lines())
         r = tessera("scroll", w, "down", "2", "--at", "200,200")
         check("scroll", any(line.startswith("APP scroll") for line in app_lines()))
+
+        def scrolls():
+            return [line for line in app_lines() if line.startswith("APP scroll")]
+
+        tessera("scroll", w, "down", "--steps", "4", "--at", "200,200")
+        check("scroll with a high-resolution wheel", len(scrolls()) == 4)
+        tessera("scroll", w, "down", "--source", "finger", "--pixels", "100")
+        time.sleep(1.5)
+        n = len(scrolls())
+        check(f"finger scrolling goes on kinetically ({n} scrolls)", n > 11)
+        tessera("scroll", w, "up", "--source", "finger", "--pixels", "50", "--no-stop")
+        check("finger scrolling without a stop", len(scrolls()) == 10)
+        time.sleep(0.3)
+        tessera("scroll", w, "up", "--source", "finger", "--pixels", "0")
+        time.sleep(0.5)
+        check("a stop after a pause doesn't fling", scrolls() == [])
+
+        # Touch and text input
+        r = tessera("device", "list")
+        check("device list", r.stdout.split() == ["pointer", "keyboard"])
+        r = tessera("tap", w, "--at", "200,85")
+        check("tap needs a touchscreen", "no touch" in r.stderr)
+        tessera("device", "add", "touch")
+        tessera("tap", w, "--at", "200,85")
+        check("tap", "APP button clicked 2" in app_lines())
+        tessera("tap", w, "--at", "200,47")
+        r = tessera("text-input", w)
+        check("text-input", r.stdout.strip() == f"window={w} purpose=normal")
+        tessera("key", w, "ctrl+a", "Delete")
+        app_lines()
+        tessera("preedit", w, "ni")
+        tessera("screenshot", w, "-o", os.path.abspath("cli-preedit.png"))
+        check("preedit doesn't change the text", app_lines() == [])
+        tessera("insert", w, "你")
+        check("insert replaces the preedit", app_lines() == ['APP entry "你"'])
+        tessera("device", "remove", "touch")
+
+        commits = subprocess.Popen(
+            [TESSERA, "events", "--commits", "--window", w, "--timeout", "1.5"],
+            cwd=HERE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.3)
+        tessera("click", w, "--at", "200,85")
+        out, _ = commits.communicate(timeout=20)
+        check(
+            "events --commits",
+            out.startswith(f"committed window={w} ")
+            and " role=toplevel buffer=attached size=" in out
+            and " damage=" in out,
+        )
         r = tessera("click", w, "--at", "200,85", "--screenshot", "999")
         check("an unknown screenshot is an error", r.returncode == 1)
         r = tessera("click", w, "--at", "400,85")
@@ -910,6 +965,31 @@ def test_cli():
         )
 
 
+def test_cli_chromium():
+    """Touch in Chromium, whose lists scroll by touch (GTK 3's don't), and server-side
+    decorations."""
+    with Client(log="cli-chromium.log", args=["--server-side-decorations"]):
+        tessera("device", "add", "touch")
+        r = tessera("run", "--timeout", "15", "./chromium.sh")
+        w = re.search(r"window=(\d+)", r.stdout)[1]
+        # Without a title bar and shadows: the size asked for
+        check("Chromium takes server-side decorations", " size=700x500" in r.stdout)
+        r = tessera("decorations", w)
+        check("decorations", r.stdout.strip() == "server")
+
+        def title():
+            windows = json.loads(tessera("--json", "windows").stdout)
+            return next(window["title"] for window in windows if str(window["id"]) == w)
+
+        tessera("swipe", w, "--from", "200,200", "--to", "200,100")
+        check("swipe scrolls the list", "scroll=" in title())
+        tessera("tap", w, "--at", "358,18")
+        check("tap", "btn1" in title())
+        # Chromium keeps the mode it started with
+        r = tessera("decorations", w, "client")
+        check("decorations sets the mode", r.stdout.strip() == "client")
+
+
 TESTS = {
     "start_app": test_start_app,
     "gtk": test_gtk,
@@ -921,6 +1001,7 @@ TESTS = {
     "clipboard": test_clipboard,
     "scale": test_scale,
     "cli": test_cli,
+    "cli_chromium": test_cli_chromium,
 }
 
 

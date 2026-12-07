@@ -17,6 +17,9 @@ Options:
                                are scaled down [default: 1568]
   --max-screenshot-tokens N    Most image tokens per screenshot, counted as
                                ceil(w/28) * ceil(h/28) [default: 1450]
+  --server-side-decorations    Offer to draw windows' title bars, as KDE does, so
+                               apps that support it leave theirs out (none are
+                               drawn); `tessera decorations` sets it per window
   -h, --help                   Print this help
 ";
 
@@ -95,6 +98,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     return Err("--scale: at most 4".into());
                 }
             }
+            "--server-side-decorations" => {
+                if inline.is_some() {
+                    return Err(format!("{name} takes no value"));
+                }
+                config.server_side_decorations = true;
+            }
             "--max-screenshot" => image_limits.max_edge = number(&name, &value()?)?,
             "--max-screenshot-tokens" => {
                 image_limits.max_tokens = number(&name, &value()?)?;
@@ -148,6 +157,7 @@ mod tests {
         .unwrap();
         assert_eq!(options.config.output_size, (1920, 1080).into());
         assert_eq!(options.config.scale, 2);
+        assert!(!options.config.server_side_decorations);
         assert_eq!(
             options.image_limits,
             ImageLimits {
@@ -162,5 +172,8 @@ mod tests {
         assert!(parse(&["--output-size", "1920"]).is_err());
         assert!(parse(&["--output-size", "20000x100"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
+        let options = parse(&["--server-side-decorations"]).unwrap().unwrap();
+        assert!(options.config.server_side_decorations);
+        assert!(parse(&["--server-side-decorations=yes"]).is_err());
     }
 }

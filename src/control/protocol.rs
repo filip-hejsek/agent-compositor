@@ -60,14 +60,54 @@ pub enum Request {
     MouseDown(ButtonArgs),
     /// Release a mouse button pressed with mouse-down
     MouseUp(ButtonArgs),
-    /// Scroll with the mouse wheel
+    /// Scroll with the mouse wheel, or with fingers on a touchpad
+    ///
+    /// Wheel clicks go at once, each in --steps frames (a high-resolution wheel's).
+    /// Finger and continuous scrolling move by --pixels (15 per click by default)
+    /// in --steps frames 10 ms apart, then stop, as fingers lifting; apps may then
+    /// scroll on by themselves (kinetic scrolling).
     Scroll(ScrollArgs),
+    /// Put touch points down, move them and lift them, all in one frame
+    ///
+    /// Each change is down:ID@X,Y, move:ID@X,Y or up:ID, with IDs of your choice.
+    /// Points stay down between commands, so a gesture can take several, and each
+    /// stays in the window it went down in. Putting one down gives the window
+    /// keyboard focus. Needs a touchscreen (device add touch).
+    Touch(TouchArgs),
+    /// Tap with one finger
+    Tap(TapArgs),
+    /// Swipe with one finger, from one position to another
+    Swipe(SwipeArgs),
+    /// Cancel all touch points, as a compositor does when it takes over a gesture
+    ///
+    /// Apps then undo what the points did.
+    TouchCancel,
+    /// List the input devices, or plug one in or out
+    ///
+    /// The seat has at most one pointer, keyboard and touchscreen; apps see them come
+    /// and go. Unplugging releases what is held on it.
+    #[command(subcommand)]
+    Device(DeviceRequest),
     /// Type text as key presses (newlines as Return, tabs as Tab)
     Type(TextArgs),
     /// Insert text literally through the input method, without key presses
     ///
-    /// Fails if no text field in the window takes text from an input method.
+    /// Fails if no text field in the window takes text from an input method. It
+    /// replaces text being composed (preedit), if any.
     Insert(TextArgs),
+    /// Show text being composed in a text field, as an input method does before a
+    /// word is picked (preedit)
+    ///
+    /// The app shows it at its cursor, usually underlined, without changing its
+    /// text; insert then puts the final text in its place, and an empty text
+    /// removes it. Fails like insert.
+    Preedit(PreeditArgs),
+    /// Print the text field that takes text from the input method, if any: its
+    /// window, and what kind of text it wants
+    ///
+    /// With a window, gives it keyboard focus first, and waits up to 500 ms for its
+    /// focused text field to enable text input. Prints none if no field does.
+    TextInput(TextInputArgs),
     /// Press keys or key combinations in turn, such as `ctrl+a Delete Return`
     ///
     /// Names are X keysym names (Return, Tab, F5, a) or single characters, with
@@ -77,12 +117,20 @@ pub enum Request {
     HoldKey(HoldKeyArgs),
     /// Print where the pointer last was in a window, and the cursor the app chose
     Pointer(PointerArgs),
+    /// Print who draws a window's title bar and borders, or set it
+    ///
+    /// client (the app), server (the compositor, which draws nothing, so the window
+    /// has none), or none if the app uses no decoration protocol. Setting it needs
+    /// the compositor started with --server-side-decorations; app goes back to
+    /// what the app asks for.
+    Decorations(DecorationsArgs),
     /// Read or set the clipboard, which all windows share
     #[command(subcommand)]
     Clipboard(ClipboardRequest),
     /// Print events as they happen, until interrupted or --timeout
     ///
-    /// window-created, title-changed, window-closed and app-exited, one per line.
+    /// window-created, title-changed, window-closed and app-exited, one per line,
+    /// and committed with --commits.
     Events(EventsArgs),
     /// Wait for a window, for a window to stop drawing or close, or for an app to
     /// exit
@@ -116,6 +164,33 @@ pub struct ClipboardSetArgs {
     #[arg(long)]
     #[serde(default)]
     pub primary: bool,
+}
+
+/// What to do with input devices.
+#[derive(Subcommand, Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum DeviceRequest {
+    /// Print the devices plugged in, one per line
+    List,
+    /// Plug a device in, replacing one of its kind
+    Add(DeviceArgs),
+    /// Unplug a device
+    Remove(DeviceArgs),
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DeviceArgs {
+    #[arg(value_enum)]
+    pub device: Device,
+}
+
+/// A kind of input device.
+#[derive(ValueEnum, Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Device {
+    Pointer,
+    Keyboard,
+    Touch,
 }
 
 /// Whether to wait for the window to settle after acting.
@@ -283,6 +358,31 @@ pub struct ScrollArgs {
     #[command(flatten)]
     #[serde(flatten)]
     pub at: At,
+    /// What scrolls: a mouse wheel, fingers on a touchpad, something without steps
+    /// (such as a trackpoint), or a wheel tilted sideways
+    #[arg(long, value_enum, default_value_t)]
+    #[serde(default)]
+    pub source: ScrollSourceArg,
+    /// For finger and continuous scrolling: how far, in logical pixels; 0 sends just
+    /// the stop
+    #[arg(long, value_name = "PIXELS")]
+    #[serde(default)]
+    pub pixels: Option<f64>,
+    /// Frames: per click for wheels [default: 1], in all for finger and continuous
+    /// scrolling [default: 10]
+    #[arg(long, value_name = "N")]
+    #[serde(default)]
+    pub steps: Option<u32>,
+    /// For finger and continuous scrolling: don't stop at the end (the fingers stay
+    /// on the touchpad), so another scroll command can go on
+    #[arg(long)]
+    #[serde(default)]
+    pub no_stop: bool,
+    /// Natural scrolling: tell the app that the content moves the other way than the
+    /// fingers or the wheel
+    #[arg(long)]
+    #[serde(default)]
+    pub natural: bool,
     /// Modifier keys to hold, such as ctrl or ctrl+shift
     #[arg(long, value_name = "KEYS")]
     #[serde(default)]
@@ -290,6 +390,138 @@ pub struct ScrollArgs {
     #[command(flatten)]
     #[serde(flatten)]
     pub settle: Settle,
+}
+
+/// Where scrolling comes from.
+#[derive(ValueEnum, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScrollSourceArg {
+    #[default]
+    Wheel,
+    Finger,
+    Continuous,
+    WheelTilt,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TouchArgs {
+    /// The window ID
+    pub window: u64,
+    /// Changes: down:ID@X,Y, move:ID@X,Y or up:ID
+    #[arg(required = true, value_name = "CHANGE", value_parser = parse_touch_change)]
+    pub changes: Vec<TouchChangeArg>,
+    /// Take positions in the pixels of this screenshot (an ID that screenshot
+    /// printed)
+    #[arg(short, long, value_name = "ID")]
+    #[serde(default)]
+    pub screenshot: Option<u64>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub settle: Settle,
+}
+
+/// A change of a touch point.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum TouchChangeArg {
+    Down { id: u32, at: [f64; 2] },
+    Move { id: u32, at: [f64; 2] },
+    Up { id: u32 },
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TapArgs {
+    /// The window ID
+    pub window: u64,
+    /// Where, as X,Y
+    #[arg(long, value_name = "X,Y", value_parser = parse_point)]
+    pub at: [f64; 2],
+    /// Take X,Y in the pixels of this screenshot (an ID that screenshot printed)
+    #[arg(short, long, value_name = "ID")]
+    #[serde(default)]
+    pub screenshot: Option<u64>,
+    /// How many taps, such as 2 for a double tap
+    #[arg(long, default_value_t = 1)]
+    #[serde(default = "one")]
+    pub count: u32,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub settle: Settle,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SwipeArgs {
+    /// The window ID
+    pub window: u64,
+    /// Where the finger goes down, as X,Y
+    #[arg(long, value_name = "X,Y", value_parser = parse_point)]
+    pub from: [f64; 2],
+    /// Where it lifts, as X,Y
+    #[arg(long, value_name = "X,Y", value_parser = parse_point)]
+    pub to: [f64; 2],
+    /// Take positions in the pixels of this screenshot (an ID that screenshot
+    /// printed)
+    #[arg(short, long, value_name = "ID")]
+    #[serde(default)]
+    pub screenshot: Option<u64>,
+    /// Motions on the way, 10 ms apart
+    #[arg(long, default_value_t = 10)]
+    #[serde(default = "ten")]
+    pub steps: u32,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub settle: Settle,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PreeditArgs {
+    /// The window ID
+    pub window: u64,
+    /// The text being composed; empty to remove it
+    pub text: String,
+    /// The cursor, as a position in characters, or a selection as START,END;
+    /// default: at the end
+    #[arg(long, value_name = "POS", value_parser = parse_range, conflicts_with = "no_cursor")]
+    #[serde(default)]
+    pub cursor: Option<[usize; 2]>,
+    /// Hide the cursor
+    #[arg(long)]
+    #[serde(default)]
+    pub no_cursor: bool,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub settle: Settle,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TextInputArgs {
+    /// A window to focus first
+    pub window: Option<u64>,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DecorationsArgs {
+    /// The window ID
+    pub window: u64,
+    /// Who should draw them
+    #[arg(value_enum)]
+    #[serde(default)]
+    pub mode: Option<DecorationsChoice>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub settle: Settle,
+}
+
+/// Who draws a window's decorations, as `decorations` sets it.
+#[derive(ValueEnum, Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DecorationsChoice {
+    /// The app
+    Client,
+    /// The compositor, which draws none
+    Server,
+    /// Whatever the app asks for (server if it doesn't say)
+    App,
 }
 
 #[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -356,6 +588,32 @@ fn parse_point(text: &str) -> Result<[f64; 2], String> {
     text.split_once(',')
         .and_then(|(x, y)| Some([parse(x)?, parse(y)?]))
         .ok_or_else(|| format!("expected X,Y, got {text:?}"))
+}
+
+fn parse_touch_change(text: &str) -> Result<TouchChangeArg, String> {
+    let bad = || format!("expected down:ID@X,Y, move:ID@X,Y or up:ID, got {text:?}");
+    let (kind, rest) = text.split_once(':').ok_or_else(bad)?;
+    let id = |text: &str| text.trim().parse::<u32>().map_err(|_| bad());
+    let point = |rest: &str| -> Result<(u32, [f64; 2]), String> {
+        let (point_id, at) = rest.split_once('@').ok_or_else(bad)?;
+        Ok((id(point_id)?, parse_point(at).map_err(|_| bad())?))
+    };
+    match kind {
+        "down" => point(rest).map(|(id, at)| TouchChangeArg::Down { id, at }),
+        "move" => point(rest).map(|(id, at)| TouchChangeArg::Move { id, at }),
+        "up" => Ok(TouchChangeArg::Up { id: id(rest)? }),
+        _ => Err(bad()),
+    }
+}
+
+/// A position, or a range as START,END.
+fn parse_range(text: &str) -> Result<[usize; 2], String> {
+    let parse = |text: &str| text.trim().parse::<usize>().ok();
+    match text.split_once(',') {
+        Some((start, end)) => parse(start).zip(parse(end)).map(|(s, e)| [s, e]),
+        None => parse(text).map(|pos| [pos, pos]),
+    }
+    .ok_or_else(|| format!("expected POS or START,END, got {text:?}"))
 }
 
 fn parse_size(text: &str) -> Result<[u32; 2], String> {
@@ -429,6 +687,11 @@ pub struct EventsArgs {
     #[arg(long, value_name = "SECONDS")]
     #[serde(default)]
     pub timeout: Option<f64>,
+    /// Also every commit of a surface: what it changed and its damage. Many events:
+    /// one per frame of each window that draws
+    #[arg(long)]
+    #[serde(default)]
+    pub commits: bool,
 }
 
 #[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -587,6 +850,79 @@ pub struct ClipboardResult {
     pub lossy: bool,
 }
 
+/// The result of `text-input`: the text field that takes text from the input
+/// method, or null.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TextInputResult {
+    /// The window with the text field.
+    pub window: Option<u64>,
+    /// What the text is, as the app said when it enabled text input: normal, alpha,
+    /// digits, number, phone, url, email, name, password, pin, date, time, datetime
+    /// or terminal.
+    pub purpose: String,
+    /// How the text should be handled, such as hidden-text or multiline.
+    pub hints: Vec<String>,
+}
+
+/// The result of `decorations`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DecorationsResult {
+    /// client or server, or null if the app uses no decoration protocol.
+    pub mode: Option<String>,
+}
+
+/// A commit of a surface, as an event.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CommitEntry {
+    /// The window the surface belongs to, at any depth; null for cursors and
+    /// surfaces without a role.
+    pub window: Option<u64>,
+    /// The surface's client (Wayland connection).
+    pub client: Option<u64>,
+    /// The surface's protocol ID in its client.
+    pub surface: u32,
+    /// toplevel, popup, subsurface, cursor, another role's name, or none.
+    pub role: String,
+    /// What the commit did with the buffer: kept, attached or removed.
+    pub buffer: String,
+    /// The buffer the surface has after the commit, if any.
+    pub current_buffer: Option<BufferEntry>,
+    /// The damage as the client sent it, in order.
+    pub damage: Vec<DamageEntry>,
+    /// The compositor's clock, in seconds.
+    pub time: f64,
+}
+
+/// A surface's buffer.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct BufferEntry {
+    /// [width, height] in buffer pixels.
+    pub size: [i32; 2],
+    pub scale: i32,
+    /// normal, 90, 180, 270, flipped, flipped-90, flipped-180 or flipped-270.
+    pub transform: String,
+    /// The viewport (`wp_viewport`), if the client set one.
+    pub viewport: Option<ViewportEntry>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ViewportEntry {
+    /// [x, y, width, height] of the buffer shown, after its scale and transform.
+    pub source: [f64; 4],
+    /// [width, height] the surface shows it at, in logical pixels.
+    pub size: [i32; 2],
+}
+
+/// A damaged rectangle, [x, y, width, height].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DamageEntry {
+    /// In surface-local logical coordinates (`wl_surface.damage`).
+    Surface([i32; 4]),
+    /// In buffer pixels (`wl_surface.damage_buffer`).
+    Buffer([i32; 4]),
+}
+
 /// How an app exited.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct ExitInfo {
@@ -614,6 +950,8 @@ pub enum EventInfo {
         #[serde(flatten)]
         exit: ExitInfo,
     },
+    /// A surface's commit was applied (`events --commits`).
+    Committed(CommitEntry),
 }
 
 impl EventInfo {
@@ -623,6 +961,7 @@ impl EventInfo {
             Self::WindowCreated(WindowEntry { id, .. })
             | Self::TitleChanged { id, .. }
             | Self::WindowClosed { id } => Some(id),
+            Self::Committed(ref commit) => commit.window,
             Self::AppExited { .. } => None,
         }
     }
@@ -684,7 +1023,57 @@ pub fn format_event(event: &EventInfo) -> String {
         },
         EventInfo::WindowClosed { id } => format!("window-closed id={id}"),
         EventInfo::AppExited { pid, exit } => format!("app-exited pid={pid} {}", format_exit(exit)),
+        EventInfo::Committed(commit) => format_commit(commit),
     }
+}
+
+/// `committed window=3 client=2 surface=14 role=toplevel buffer=attached
+/// size=800x600 scale=2 damage=800x600+0+0 time=1.250000`, leaving out what is
+/// unknown or usual (no damage, a normal transform, no viewport). Rectangles are
+/// WxH+X+Y; damage is in surface coordinates, buffer_damage in buffer pixels.
+pub fn format_commit(commit: &CommitEntry) -> String {
+    let mut line = "committed".to_owned();
+    if let Some(window) = commit.window {
+        let _ = write!(line, " window={window}");
+    }
+    if let Some(client) = commit.client {
+        let _ = write!(line, " client={client}");
+    }
+    let _ = write!(
+        line,
+        " surface={} role={} buffer={}",
+        commit.surface, commit.role, commit.buffer
+    );
+    if let Some(buffer) = &commit.current_buffer {
+        let [w, h] = buffer.size;
+        let _ = write!(line, " size={w}x{h} scale={}", buffer.scale);
+        if buffer.transform != "normal" {
+            let _ = write!(line, " transform={}", buffer.transform);
+        }
+        if let Some(viewport) = &buffer.viewport {
+            let [x, y, w, h] = viewport.source;
+            let [dw, dh] = viewport.size;
+            let _ = write!(line, " viewport={w}x{h}+{x}+{y} viewport_size={dw}x{dh}");
+        }
+    }
+    let rects = |buffer: bool| -> Vec<String> {
+        (commit.damage.iter())
+            .filter_map(|damage| match (*damage, buffer) {
+                (DamageEntry::Surface(rect), false) | (DamageEntry::Buffer(rect), true) => {
+                    let [x, y, w, h] = rect;
+                    Some(format!("{w}x{h}+{x}+{y}"))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    for (name, rects) in [("damage", rects(false)), ("buffer_damage", rects(true))] {
+        if !rects.is_empty() {
+            let _ = write!(line, " {name}={}", rects.join(","));
+        }
+    }
+    let _ = write!(line, " time={:.6}", commit.time);
+    line
 }
 
 /// A request's result as text, for the CLI: lines without a trailing newline, or
@@ -750,6 +1139,28 @@ pub fn format_result(request: &Request, result: Value) -> Result<String, serde_j
         Request::Clipboard(ClipboardRequest::Get(_)) => {
             serde_json::from_value::<ClipboardResult>(result)?.text
         }
+        Request::Device(DeviceRequest::List) => {
+            lines(serde_json::from_value(result)?, |device: &String| {
+                device.clone()
+            })
+        }
+        Request::TextInput(_) => match serde_json::from_value::<Option<TextInputResult>>(result)? {
+            Some(field) => {
+                let mut line = String::new();
+                if let Some(window) = field.window {
+                    let _ = write!(line, "window={window} ");
+                }
+                let _ = write!(line, "purpose={}", field.purpose);
+                if !field.hints.is_empty() {
+                    let _ = write!(line, " hints={}", field.hints.join(","));
+                }
+                line
+            }
+            None => "none".to_owned(),
+        },
+        Request::Decorations(_) => serde_json::from_value::<DecorationsResult>(result)?
+            .mode
+            .unwrap_or_else(|| "none".to_owned()),
         Request::Focus(_)
         | Request::Click(_)
         | Request::Move(_)
@@ -757,8 +1168,14 @@ pub fn format_result(request: &Request, result: Value) -> Result<String, serde_j
         | Request::MouseDown(_)
         | Request::MouseUp(_)
         | Request::Scroll(_)
+        | Request::Touch(_)
+        | Request::Tap(_)
+        | Request::Swipe(_)
+        | Request::TouchCancel
+        | Request::Device(DeviceRequest::Add(_) | DeviceRequest::Remove(_))
         | Request::Type(_)
         | Request::Insert(_)
+        | Request::Preedit(_)
         | Request::Key(_)
         | Request::HoldKey(_)
         | Request::Clipboard(ClipboardRequest::Set(_)) => String::new(),
@@ -817,6 +1234,73 @@ mod tests {
             serde_json::to_string(&Response::Error("no".into())).unwrap(),
             r#"{"error":"no"}"#
         );
+    }
+
+    #[test]
+    fn touch_changes_and_ranges() {
+        assert_eq!(
+            parse_touch_change("down:2@10,20.5"),
+            Ok(TouchChangeArg::Down {
+                id: 2,
+                at: [10.0, 20.5]
+            })
+        );
+        assert_eq!(
+            parse_touch_change("move:0@1,2"),
+            Ok(TouchChangeArg::Move {
+                id: 0,
+                at: [1.0, 2.0]
+            })
+        );
+        assert_eq!(parse_touch_change("up:3"), Ok(TouchChangeArg::Up { id: 3 }));
+        for bad in ["down:1", "up:x", "lift:1", "down:1@2", "2@1,1"] {
+            assert!(parse_touch_change(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_range("3"), Ok([3, 3]));
+        assert_eq!(parse_range("1,4"), Ok([1, 4]));
+        assert!(parse_range("-1").is_err());
+        let json = serde_json::to_string(&TouchChangeArg::Up { id: 3 }).unwrap();
+        assert_eq!(json, r#"{"up":{"id":3}}"#);
+    }
+
+    #[test]
+    fn commit_lines() {
+        let mut commit = CommitEntry {
+            window: Some(3),
+            client: Some(2),
+            surface: 14,
+            role: "toplevel".into(),
+            buffer: "attached".into(),
+            current_buffer: Some(BufferEntry {
+                size: [800, 600],
+                scale: 2,
+                transform: "normal".into(),
+                viewport: None,
+            }),
+            damage: vec![
+                DamageEntry::Surface([0, 0, 400, 300]),
+                DamageEntry::Buffer([10, 20, 30, 40]),
+                DamageEntry::Surface([1, 2, 3, 4]),
+            ],
+            time: 1.25,
+        };
+        assert_eq!(
+            format_event(&EventInfo::Committed(commit.clone())),
+            "committed window=3 client=2 surface=14 role=toplevel buffer=attached \
+             size=800x600 scale=2 damage=400x300+0+0,3x4+1+2 buffer_damage=30x40+10+20 \
+             time=1.250000"
+        );
+        commit.window = None;
+        commit.role = "cursor".into();
+        commit.buffer = "kept".into();
+        commit.current_buffer = None;
+        commit.damage.clear();
+        assert_eq!(
+            format_commit(&commit),
+            "committed client=2 surface=14 role=cursor buffer=kept time=1.250000"
+        );
+        let json = serde_json::to_value(DamageEntry::Buffer([1, 2, 3, 4])).unwrap();
+        assert_eq!(json, serde_json::json!({"buffer": [1, 2, 3, 4]}));
     }
 
     #[test]

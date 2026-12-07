@@ -45,7 +45,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `refresh()`, `now()`, `advance_clock()`, `send_frames()`, `report_commits()`,
   `record_window()`, `add_device()`, `remove_device()`, `cursor()`,
   `exported_window()`, `text_input()`, `commit_text()`, `set_preedit()`,
-  `set_decoration_mode()`, `decoration_mode()`, and the input methods
+  `set_decoration_mode()`, `decoration_mode()`, `server_side_decorations()`, and
+  the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `pointer_axis()`,
   `touch()`, `key()`, `type_text()`, `find_key()`, ...), and `set_app_env()`
   for drivers' variables in apps' environment. Drivers (the MCP server and
@@ -86,7 +87,9 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 
 - A single virtual output, configured with `Config` (`Tessera::new`) and the binary's
   options (`--output-size`, `--scale`, `--max-screenshot`,
-  `--max-screenshot-tokens`, parsed by hand: clap isn't worth it for four options).
+  `--max-screenshot-tokens`, `--server-side-decorations`, parsed by hand: clap
+  isn't worth it for five options). The starting devices have no option: `tessera
+  device` changes them before an app starts.
   The default is 1280×720 at scale 1; the size is arbitrary. The size is logical, so
   a scale changes how sharp windows are, not how much fits.
 - Only integer scales (1 to 4), set on the output as `Scale::Integer`; clients learn
@@ -153,6 +156,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   forced at runtime (`Tessera::set_decoration_mode`, `None` to follow the client
   again), which both protocols can tell clients at any time.
   `Tessera::decoration_mode` is `None` for windows that use neither protocol.
+  Chromium 158 keeps the mode it started with, ignoring later changes.
   The negotiation is kept per `wl_surface` (`src/decorations.rs`), since KDE's
   protocol is on surfaces, not toplevels.
 - The cursor the client under the pointer asked for is kept
@@ -266,6 +270,12 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   would put points in other windows in the wrong coordinate space, so the seat's
   touchscreen uses a pass-through default grab (`devices::TouchPoints`). Touch drag
   and drop isn't supported (it needs a grab's start data), so it is cancelled.
+- Agent layer: touch changes (`Agent::touch`, `TouchChange`) take positions like the
+  pointer (`Position`), and mistakes are errors, checked before anything is sent:
+  putting down a point that is down (`TouchPointDown`), moving or lifting one that
+  isn't down in this window (`NoTouchPoint`, `TouchPointElsewhere`). Putting a point
+  down focuses the window, as a click does. Taps and swipes use the lowest free point
+  ID (`free_touch_id`).
 - `touch_cancel` moves each point to where it is before cancelling, because
   Smithay's `TouchHandle::cancel` only cancels points with events since the last
   frame. Clients see a motion that doesn't move, then the cancel.
@@ -273,9 +283,13 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   finger, continuous, wheel tilt), a distance and v120 steps per axis, a stop per
   axis, and the relative direction (natural scrolling). Touchpad scrolling is a
   series of finger frames timed by the clock, then a stop, after which clients
-  scroll kinetically (checked with the GTK test app). `pointer_scroll` is the wheel
-  shortcut the MCP `scroll` tool uses: 15 logical pixels and 120 per click, one
-  frame per click.
+  scroll kinetically (checked with the GTK test app). `pointer_scroll` is a wheel
+  shortcut: 15 logical pixels and 120 per click, one frame per click. The servers'
+  `Input::Scroll` (MCP `scroll` and the CLI) builds frames from a `ScrollStyle`
+  instead: wheel clicks all at once, each split into equal frames for a
+  high-resolution wheel (v120 adding up to 120), or finger and continuous scrolling
+  as a distance (15 pixels a click by default) in frames 10 ms apart in real time,
+  then a stop frame; a stop sent alone after a pause doesn't fling.
 - Agent layer: pointer positions (`Position`) are in the pixel space of the
   window's last screenshot (the MCP tools'), of a screenshot kept by ID
   (`Agent::keep_screenshot`, the CLI's), or logical; screenshots' origin is the
@@ -652,6 +666,25 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (`SETTLE_IDLE`); `wait closed`; `wait exit`, only for apps started in the
   compositor, since only their statuses are known. Waits poll every 10 to 20 ms and
   fail after `--timeout` (10 s by default).
+- The core's testing features: `device list|add|remove`; `touch WINDOW CHANGE...`
+  (`down:ID@X,Y`, `move:ID@X,Y`, `up:ID`, one frame per command, so a gesture
+  spans commands), `tap`, `swipe` (10 ms steps, like `drag`) and `touch-cancel`;
+  `scroll --source finger|continuous|wheel-tilt`, `--pixels`, `--steps`,
+  `--no-stop` (so a gesture can go on; `--pixels 0` then sends just the stop) and
+  `--natural`; `decorations WINDOW [client|server|app]`, which fails without
+  `--server-side-decorations` rather than doing nothing; `text-input [WINDOW]`
+  (purpose and hints as kebab-case names, `none` without a field; with a window it
+  focuses it and waits like `insert`) and `preedit WINDOW TEXT`, whose `--cursor`
+  is in characters (the protocol's bytes are converted) and defaults to the end of
+  the text, as input methods put it. These two are CLI commands only: the MCP
+  tools have just `insert_text`, for committing text.
+- `events --commits` adds a `committed` line per applied commit (window, client,
+  surface protocol ID, role, buffer change, current buffer, damage, clock time;
+  rectangles `WxH+X+Y`, surface and buffer damage as separate keys in text and in
+  order in JSON). Commit reports are on only while a subscriber wants them: it
+  subscribes in a job on the compositor thread, which turns them on, and after each
+  batch of events they are turned off once no live subscriber wants them, so a
+  closed connection stops them without waiting for its next event.
 
 ## stdin driver
 

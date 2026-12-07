@@ -11,17 +11,23 @@ use smithay::{
     utils::{Logical, Point, Size},
 };
 
+use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{
+    ContentHint, ContentPurpose,
+};
+
 use super::{Failure, Outcome, json, seconds};
 use crate::{
-    MouseButton, Selection, WindowId,
-    agent::{InputError, Position, ScreenshotId},
-    driver::{Driver, Input},
+    DecorationMode, InputDevice, MouseButton, ScrollSource, Selection, WindowId,
+    agent::{InputError, Position, ScreenshotId, TouchChange},
+    driver::{Driver, Input, ScrollStyle},
 };
 
 use super::protocol::{
     At, Button, ButtonArgs, ClickArgs, ClipboardRequest, ClipboardResult, CloseArgs, CloseResult,
-    Direction, DragArgs, HoldKeyArgs, KeyArgs, MoveArgs, PointerArgs, PointerResult, ResizeArgs,
-    ResizeResult, ScrollArgs, TextArgs,
+    DecorationsArgs, DecorationsChoice, DecorationsResult, Device, DeviceRequest, Direction,
+    DragArgs, HoldKeyArgs, KeyArgs, MoveArgs, PointerArgs, PointerResult, PreeditArgs, ResizeArgs,
+    ResizeResult, ScrollArgs, ScrollSourceArg, SwipeArgs, TapArgs, TextArgs, TextInputArgs,
+    TextInputResult, TouchArgs, TouchChangeArg,
 };
 
 /// The most text `clipboard get` returns, and how long it waits for the app that
@@ -172,14 +178,133 @@ pub(super) async fn scroll(driver: &Driver, args: ScrollArgs) -> Outcome {
         Direction::Left => (Axis::Horizontal, -clicks),
         Direction::Right => (Axis::Horizontal, clicks),
     };
+    let source = match args.source {
+        ScrollSourceArg::Wheel => ScrollSource::Wheel,
+        ScrollSourceArg::Finger => ScrollSource::Finger,
+        ScrollSourceArg::Continuous => ScrollSource::Continuous,
+        ScrollSourceArg::WheelTilt => ScrollSource::WheelTilt,
+    };
+    let wheel = matches!(source, ScrollSource::Wheel | ScrollSource::WheelTilt);
+    if wheel && args.pixels.is_some() {
+        return Err("--pixels is for finger and continuous scrolling".into());
+    }
+    if wheel && args.no_stop {
+        return Err("--no-stop is for finger and continuous scrolling".into());
+    }
+    if let Some(pixels) = args.pixels
+        && !(pixels.is_finite() && pixels >= 0.0)
+    {
+        return Err("--pixels must be 0 or more".into());
+    }
+    let frames = match args.steps {
+        Some(steps) => repeat("--steps", steps)?,
+        None if wheel => 1,
+        None => 10,
+    };
     let input = Input::Scroll {
         window: WindowId(args.window),
         at: at(args.at),
         axis,
         steps,
+        style: ScrollStyle {
+            source,
+            frames,
+            pixels: args.pixels,
+            stop: !args.no_stop,
+            inverted: args.natural,
+        },
         modifiers: args.mods,
     };
     perform(driver, input, args.settle.no_wait).await
+}
+
+pub(super) async fn touch(driver: &Driver, args: TouchArgs) -> Outcome {
+    let changes = (args.changes.iter())
+        .map(|change| match *change {
+            TouchChangeArg::Down { id, at } => TouchChange::Down {
+                id,
+                at: position(at, args.screenshot),
+            },
+            TouchChangeArg::Move { id, at } => TouchChange::Motion {
+                id,
+                at: position(at, args.screenshot),
+            },
+            TouchChangeArg::Up { id } => TouchChange::Up { id },
+        })
+        .collect();
+    let input = Input::Touch {
+        window: WindowId(args.window),
+        changes,
+    };
+    perform(driver, input, args.settle.no_wait).await
+}
+
+pub(super) async fn tap(driver: &Driver, args: TapArgs) -> Outcome {
+    let input = Input::Tap {
+        window: WindowId(args.window),
+        at: position(args.at, args.screenshot),
+        count: repeat("--count", args.count)?,
+    };
+    perform(driver, input, args.settle.no_wait).await
+}
+
+pub(super) async fn swipe(driver: &Driver, args: SwipeArgs) -> Outcome {
+    let input = Input::Swipe {
+        window: WindowId(args.window),
+        from: position(args.from, args.screenshot),
+        to: position(args.to, args.screenshot),
+        steps: repeat("--steps", args.steps)?,
+    };
+    perform(driver, input, args.settle.no_wait).await
+}
+
+pub(super) async fn touch_cancel(driver: &Driver) -> Outcome {
+    driver
+        .run(|state| state.tessera_mut().touch_cancel())
+        .await?
+        .map_err(|err| InputError::from(err).to_string())?;
+    Ok(Value::Null)
+}
+
+pub(super) async fn device(driver: &Driver, request: DeviceRequest) -> Outcome {
+    let device = |device| match device {
+        Device::Pointer => InputDevice::Pointer,
+        Device::Keyboard => InputDevice::Keyboard,
+        Device::Touch => InputDevice::Touch,
+    };
+    match request {
+        DeviceRequest::List => {
+            let devices = driver
+                .run(|state| {
+                    let state = state.tessera();
+                    [
+                        InputDevice::Pointer,
+                        InputDevice::Keyboard,
+                        InputDevice::Touch,
+                    ]
+                    .into_iter()
+                    .filter(|&device| state.has_device(device))
+                    .map(InputDevice::name)
+                    .collect::<Vec<_>>()
+                })
+                .await?;
+            json(devices)
+        }
+        DeviceRequest::Add(args) => {
+            let device = device(args.device);
+            driver
+                .run(move |state| state.tessera_mut().add_device(device))
+                .await?;
+            Ok(Value::Null)
+        }
+        DeviceRequest::Remove(args) => {
+            let device = device(args.device);
+            driver
+                .run(move |state| state.tessera_mut().remove_device(device))
+                .await?;
+            Ok(Value::Null)
+        }
+    }
 }
 
 /// `type`, or `insert` if `insert` is set.
@@ -192,6 +317,135 @@ pub(super) async fn text(driver: &Driver, args: TextArgs, insert: bool) -> Outco
         false => Input::Type { window, text },
     };
     perform(driver, input, args.settle.no_wait).await
+}
+
+pub(super) async fn preedit(driver: &Driver, args: PreeditArgs) -> Outcome {
+    let chars = args.text.chars().count();
+    let cursor = match (args.no_cursor, args.cursor) {
+        (true, _) => None,
+        (false, None) => Some([chars, chars]),
+        (false, Some(cursor)) => Some(cursor),
+    };
+    let cursor = match cursor {
+        Some([start, end]) if start > end || end > chars => {
+            return Err(format!("the cursor must be within the text's {chars} characters").into());
+        }
+        // The protocol counts bytes
+        Some([start, end]) => {
+            let byte = |pos: usize| {
+                (args.text.char_indices())
+                    .nth(pos)
+                    .map_or(args.text.len(), |(byte, _)| byte)
+            };
+            Some(byte(start)..byte(end))
+        }
+        None => None,
+    };
+    let input = Input::Preedit {
+        window: WindowId(args.window),
+        text: args.text,
+        cursor,
+    };
+    perform(driver, input, args.settle.no_wait).await
+}
+
+pub(super) async fn text_input(driver: &Driver, args: TextInputArgs) -> Outcome {
+    if let Some(window) = args.window {
+        driver.focus_text_input(WindowId(window)).await??;
+    }
+    let field = driver
+        .run(|state| state.tessera().text_input())
+        .await?
+        .map(|field| TextInputResult {
+            window: field.window.map(|id| id.0),
+            purpose: purpose_name(field.purpose).to_owned(),
+            hints: hint_names(field.hint),
+        });
+    json(field)
+}
+
+fn purpose_name(purpose: ContentPurpose) -> &'static str {
+    match purpose {
+        ContentPurpose::Normal => "normal",
+        ContentPurpose::Alpha => "alpha",
+        ContentPurpose::Digits => "digits",
+        ContentPurpose::Number => "number",
+        ContentPurpose::Phone => "phone",
+        ContentPurpose::Url => "url",
+        ContentPurpose::Email => "email",
+        ContentPurpose::Name => "name",
+        ContentPurpose::Password => "password",
+        ContentPurpose::Pin => "pin",
+        ContentPurpose::Date => "date",
+        ContentPurpose::Time => "time",
+        ContentPurpose::Datetime => "datetime",
+        ContentPurpose::Terminal => "terminal",
+        _ => "unknown",
+    }
+}
+
+fn hint_names(hint: ContentHint) -> Vec<String> {
+    const NAMES: &[(ContentHint, &str)] = &[
+        (ContentHint::Completion, "completion"),
+        (ContentHint::Spellcheck, "spellcheck"),
+        (ContentHint::AutoCapitalization, "auto-capitalization"),
+        (ContentHint::Lowercase, "lowercase"),
+        (ContentHint::Uppercase, "uppercase"),
+        (ContentHint::Titlecase, "titlecase"),
+        (ContentHint::HiddenText, "hidden-text"),
+        (ContentHint::SensitiveData, "sensitive-data"),
+        (ContentHint::Latin, "latin"),
+        (ContentHint::Multiline, "multiline"),
+    ];
+    (NAMES.iter())
+        .filter(|(flag, _)| hint.contains(*flag))
+        .map(|(_, name)| (*name).to_owned())
+        .collect()
+}
+
+pub(super) async fn decorations(driver: &Driver, args: DecorationsArgs) -> Outcome {
+    let id = WindowId(args.window);
+    let mode = args.mode;
+    let (result, commits) = driver
+        .run(move |state| {
+            let state = state.tessera_mut();
+            let result = match mode {
+                Some(_) if !state.server_side_decorations() => Err(
+                    "the compositor doesn't offer server-side decorations; start it with \
+                     --server-side-decorations"
+                        .to_owned(),
+                ),
+                Some(mode) => {
+                    let mode = match mode {
+                        DecorationsChoice::Client => Some(DecorationMode::ClientSide),
+                        DecorationsChoice::Server => Some(DecorationMode::ServerSide),
+                        DecorationsChoice::App => None,
+                    };
+                    (state.set_decoration_mode(id, mode)).map_err(|err| err.to_string())
+                }
+                None => {
+                    (state.window(id).map(|_| ())).ok_or_else(|| format!("no window with ID {id}"))
+                }
+            };
+            (result, state.commits(id))
+        })
+        .await?;
+    result?;
+    if mode.is_some() && !args.settle.no_wait {
+        driver.settle(id, commits).await?;
+    }
+    let mode = driver
+        .run(move |state| state.tessera().decoration_mode(id))
+        .await?;
+    json(DecorationsResult {
+        mode: mode.map(|mode| {
+            match mode {
+                DecorationMode::ClientSide => "client",
+                DecorationMode::ServerSide => "server",
+            }
+            .to_owned()
+        }),
+    })
 }
 
 pub(super) async fn key(driver: &Driver, args: KeyArgs) -> Outcome {

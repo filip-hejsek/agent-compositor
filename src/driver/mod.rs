@@ -20,7 +20,7 @@ use crate::{Commits, Event, Tessera, WindowId, agent::Agent, control, mcp};
 
 mod input;
 
-pub(crate) use input::{Input, Outcome};
+pub(crate) use input::{Input, Outcome, ScrollStyle};
 
 /// After an input action, tools wait for the window to settle: until it has redrawn
 /// and then been idle for `SETTLE_IDLE`, or it hasn't redrawn within
@@ -259,12 +259,13 @@ impl EventHub {
     /// notes up to date.
     pub(crate) fn dispatch(&self, state: &mut Agent) {
         let events = state.tessera_mut().take_events();
-        let state = state.tessera();
+        let tessera = state.tessera();
         for event in events {
-            log_event(state, &event);
-            self.subscribers.publish(state, &event);
-            self.notes.push(state, event);
+            log_event(tessera, &event);
+            self.subscribers.publish(tessera, &event);
+            self.notes.push(tessera, event);
         }
+        self.subscribers.update_reports(state.tessera_mut());
     }
 }
 
@@ -281,7 +282,8 @@ fn log_event(state: &Tessera, event: &Event) {
             tracing::debug!(%id, ?title, "window title changed");
         }
         Event::WindowDestroyed(id) => tracing::info!(%id, "window destroyed"),
-        // Logged by the compositor; commits and frames aren't turned on
+        // Logged by the compositor; commits are too many to log, and frames aren't
+        // turned on
         Event::AppExited { .. } | Event::Committed(_) | Event::Frame(_) => {}
     }
 }

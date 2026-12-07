@@ -12,7 +12,7 @@
 //! the keyboard focus stays in its window, so the releases go where the presses went.
 //! Pressing a pressed button and releasing a released one are errors too.
 
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, ops::Range};
 
 use smithay::{
     backend::input::{ButtonState, KeyState},
@@ -42,6 +42,13 @@ pub enum InputError {
     NoDevice(InputDevice),
     /// No touch point with this ID is down.
     NoTouchPoint(u32),
+    /// The touch point is down already.
+    TouchPointDown(u32),
+    /// The touch point is down in another window.
+    TouchPointElsewhere {
+        id: u32,
+        window: WindowId,
+    },
     /// A position was given, but there is no screenshot it could refer to.
     NoScreenshot,
     /// The window changed size or scale since its last screenshot.
@@ -89,6 +96,10 @@ impl fmt::Display for InputError {
             Self::NoSuchWindow(id) => write!(f, "no window with ID {id}"),
             Self::NoDevice(device) => write!(f, "no {device} is plugged in"),
             Self::NoTouchPoint(id) => write!(f, "touch point {id} is not down"),
+            Self::TouchPointDown(id) => write!(f, "touch point {id} is down already"),
+            Self::TouchPointElsewhere { id, window } => {
+                write!(f, "touch point {id} is down in window {window}")
+            }
             Self::NoScreenshot => {
                 write!(
                     f,
@@ -283,7 +294,7 @@ impl Agent {
         }
     }
 
-    fn check_window(&self, id: WindowId) -> Result<(), InputError> {
+    pub(super) fn check_window(&self, id: WindowId) -> Result<(), InputError> {
         match self.tessera.window(id) {
             Some(_) => Ok(()),
             None => Err(InputError::NoSuchWindow(id)),
@@ -317,6 +328,27 @@ impl Agent {
             return Err(InputError::NoTextInput);
         }
         Ok(self.tessera.commit_text(text)?)
+    }
+
+    /// Shows text being composed in the focused text field of a window that has
+    /// keyboard focus, as an input method does ([`Tessera::set_preedit`]), with a
+    /// cursor or selection as a byte range of it. Empty text removes it.
+    ///
+    /// Fails with [`InputError::NoTextInput`] if no text field there takes text from
+    /// the input method.
+    ///
+    /// [`Tessera::set_preedit`]: crate::Tessera::set_preedit
+    pub fn set_preedit(
+        &mut self,
+        id: WindowId,
+        text: &str,
+        cursor: Option<Range<usize>>,
+    ) -> Result<(), InputError> {
+        self.check_window(id)?;
+        if self.text_input_window() != Some(id) {
+            return Err(InputError::NoTextInput);
+        }
+        Ok(self.tessera.set_preedit(text, cursor)?)
     }
 
     /// Gives a window keyboard focus and puts the pointer in it: at `position` (as for

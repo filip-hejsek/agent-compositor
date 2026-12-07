@@ -1,7 +1,10 @@
 //! Input actions, shared by the MCP tools and the control socket: each is checked,
 //! performed on the compositor thread through the agent layer, and settled.
 
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::input::{Axis, ButtonState, KeyState},
@@ -11,8 +14,8 @@ use smithay::{
 
 use super::{Driver, Stopped};
 use crate::{
-    MouseButton, WindowId,
-    agent::{Agent, InputError, Position},
+    AxisScroll, MouseButton, Scroll, ScrollSource, WindowId,
+    agent::{Agent, InputError, Position, TouchChange},
 };
 
 /// How long inserting text waits for the focused text field to enable text input,
@@ -20,8 +23,13 @@ use crate::{
 const TEXT_INPUT_WAIT: Duration = Duration::from_millis(500);
 const TEXT_INPUT_POLL: Duration = Duration::from_millis(20);
 
-/// The time between the steps of a drag.
-const DRAG_STEP_DELAY: Duration = Duration::from_millis(10);
+/// The time between the steps of a drag or swipe, and between the frames of finger
+/// and continuous scrolling.
+const STEP_DELAY: Duration = Duration::from_millis(10);
+
+/// The distance of one wheel click, in logical pixels, and in 120ths of a click.
+const CLICK_PIXELS: f64 = 15.0;
+const CLICK_V120: i32 = 120;
 
 /// The result of an input action: an error message the agent can act on, or success.
 pub(crate) type Outcome = Result<(), String>;
@@ -57,13 +65,33 @@ pub(crate) enum Input {
         button: MouseButton,
         state: ButtonState,
     },
-    /// Scrolls `steps` wheel clicks, negative for up or left.
+    /// Scrolls `steps` wheel clicks, negative for up or left, or as far with another
+    /// source.
     Scroll {
         window: WindowId,
         at: Option<Position>,
         axis: Axis,
         steps: i32,
+        style: ScrollStyle,
         modifiers: Option<String>,
+    },
+    /// Changes touch points in one frame.
+    Touch {
+        window: WindowId,
+        changes: Vec<TouchChange>,
+    },
+    /// Taps with one finger `count` times.
+    Tap {
+        window: WindowId,
+        at: Position,
+        count: u32,
+    },
+    /// Puts a finger down at `from`, moves it in `steps` steps to `to` and lifts it.
+    Swipe {
+        window: WindowId,
+        from: Position,
+        to: Position,
+        steps: u32,
     },
     /// Types text as key presses.
     Type {
@@ -74,6 +102,13 @@ pub(crate) enum Input {
     InsertText {
         window: WindowId,
         text: String,
+    },
+    /// Shows text being composed through the input method, with a cursor or
+    /// selection as a byte range of it.
+    Preedit {
+        window: WindowId,
+        text: String,
+        cursor: Option<Range<usize>>,
     },
     /// Presses each key combination in turn, the whole sequence `repeat` times.
     Key {
@@ -98,7 +133,11 @@ impl Input {
             | Self::Button { window, .. }
             | Self::Scroll { window, .. }
             | Self::Type { window, .. }
+            | Self::Touch { window, .. }
+            | Self::Tap { window, .. }
+            | Self::Swipe { window, .. }
             | Self::InsertText { window, .. }
+            | Self::Preedit { window, .. }
             | Self::Key { window, .. }
             | Self::HoldKey { window, .. } => window,
         }
@@ -132,7 +171,12 @@ impl Input {
                 state.check_position(id, *from)?;
                 state.check_position(id, *to)
             }
-            Self::Move { to, .. } => state.check_position(id, *to),
+            Self::Move { to, .. } | Self::Tap { at: to, .. } => state.check_position(id, *to),
+            Self::Swipe { from, to, .. } => {
+                state.check_position(id, *from)?;
+                state.check_position(id, *to)
+            }
+            Self::Touch { changes, .. } => state.check_touch(id, changes),
             Self::Button { at, .. } => check_at(state, at),
             Self::Type { text, .. } => Ok(crate::check_text(text)?),
             Self::Key { combos, .. } => {
@@ -143,7 +187,7 @@ impl Input {
             }
             Self::HoldKey { combo, .. } => parse_key_combo(state, combo).map(|_| ()),
             // Whether a text field takes the text shows only once the window has focus
-            Self::InsertText { .. } => Ok(()),
+            Self::InsertText { .. } | Self::Preedit { .. } => Ok(()),
         }
     }
 }
@@ -211,18 +255,37 @@ impl Driver {
                 at,
                 axis,
                 steps,
+                style,
                 modifiers,
             } => {
+                let frames = style.frames(axis, steps);
+                let delay = match style.source {
+                    ScrollSource::Wheel | ScrollSource::WheelTilt => Duration::ZERO,
+                    ScrollSource::Finger | ScrollSource::Continuous => STEP_DELAY,
+                };
+                run.scroll(window, at, frames, delay, modifiers).await
+            }
+            Input::Touch { window, changes } => {
+                run.input(window, move |state| state.touch(window, &changes))
+                    .await
+            }
+            Input::Tap { window, at, count } => {
                 run.input(window, move |state| {
-                    let modifiers = parse_modifiers(state, &modifiers)?;
-                    state.point_at(window, at)?;
-                    press_keys(state, &modifiers)?;
-                    let result = state.tessera_mut().pointer_scroll(axis, steps);
-                    release_keys(state, &modifiers);
-                    Ok(result?)
+                    let id = state.free_touch_id();
+                    for _ in 0..count {
+                        state.touch(window, &[TouchChange::Down { id, at }])?;
+                        state.touch(window, &[TouchChange::Up { id }])?;
+                    }
+                    Ok(())
                 })
                 .await
             }
+            Input::Swipe {
+                window,
+                from,
+                to,
+                steps,
+            } => run.swipe(window, from, to, steps).await,
             Input::Type { window, text } => {
                 run.input(window, move |state| {
                     state.focus_window(window)?;
@@ -230,7 +293,20 @@ impl Driver {
                 })
                 .await
             }
-            Input::InsertText { window, text } => run.insert_text(window, text).await,
+            Input::InsertText { window, text } => {
+                run.text_input(window, move |state| state.insert_text(window, &text))
+                    .await
+            }
+            Input::Preedit {
+                window,
+                text,
+                cursor,
+            } => {
+                run.text_input(window, move |state| {
+                    state.set_preedit(window, &text, cursor)
+                })
+                .await
+            }
             Input::Key {
                 window,
                 combos,
@@ -285,26 +361,141 @@ impl Run<'_> {
     }
 
     /// Focuses the window, waits for its focused text field to enable text input, if
-    /// it has one, and commits the text through the input method.
-    async fn insert_text(&self, id: WindowId, text: String) -> Result<Outcome, Stopped> {
-        let focused = self.driver.run(move |state| state.focus_window(id)).await?;
-        if let Err(err) = focused {
-            return Ok(Err(err.to_string()));
+    /// it has one, and then runs `f`, which sends to it through the input method.
+    async fn text_input(
+        &self,
+        id: WindowId,
+        f: impl FnOnce(&mut Agent) -> Result<(), InputError> + Send + 'static,
+    ) -> Result<Outcome, Stopped> {
+        if let Err(err) = self.driver.focus_text_input(id).await? {
+            return Ok(Err(err));
         }
-        // A client enables text input in response to getting focus
-        let deadline = Instant::now() + TEXT_INPUT_WAIT;
-        while Instant::now() < deadline {
-            let active = self
+        self.input(id, f).await
+    }
+
+    /// Scrolls with `frames`, `delay` apart, holding modifiers meanwhile.
+    async fn scroll(
+        &self,
+        id: WindowId,
+        at: Option<Position>,
+        frames: Vec<Scroll>,
+        delay: Duration,
+        modifiers: Option<String>,
+    ) -> Result<Outcome, Stopped> {
+        let mut frames = frames.into_iter();
+        // Frames without a delay all go at once, with the modifiers released after
+        let first: Vec<Scroll> = match delay.is_zero() {
+            true => frames.by_ref().collect(),
+            false => frames.by_ref().take(1).collect(),
+        };
+        let all_at_once = frames.len() == 0;
+        let started = self
+            .driver
+            .run(move |state| {
+                let modifiers = parse_modifiers(state, &modifiers)?;
+                state.point_at(id, at)?;
+                press_keys(state, &modifiers)?;
+                let mut result = Ok(());
+                for frame in first {
+                    result = state.tessera_mut().pointer_axis(frame);
+                    if result.is_err() {
+                        break;
+                    }
+                }
+                if result.is_err() || all_at_once {
+                    release_keys(state, &modifiers);
+                }
+                result?;
+                Ok::<_, InputError>((modifiers, state.tessera().commits(id)))
+            })
+            .await?;
+        let (modifiers, mut commits) = match started {
+            Ok(started) => started,
+            Err(err) => return Ok(Err(err.to_string())),
+        };
+        let mut result = Ok(());
+        if !all_at_once {
+            for frame in frames {
+                tokio::time::sleep(delay).await;
+                result = self
+                    .driver
+                    .run(move |state| state.tessera_mut().pointer_axis(frame))
+                    .await?;
+                if result.is_err() {
+                    break;
+                }
+            }
+            commits = self
                 .driver
-                .run(move |state| state.text_input_window() == Some(id))
+                .run(move |state| {
+                    release_keys(state, &modifiers);
+                    state.tessera().commits(id)
+                })
                 .await?;
-            if active {
+        }
+        if result.is_ok() && self.settle {
+            self.driver.settle(id, commits).await?;
+        }
+        Ok(result.map_err(|err| InputError::from(err).to_string()))
+    }
+
+    /// Puts a finger down at `from`, moves it in steps to `to`, and lifts it.
+    async fn swipe(
+        &self,
+        id: WindowId,
+        from: Position,
+        to: Position,
+        steps: u32,
+    ) -> Result<Outcome, Stopped> {
+        let down = self
+            .driver
+            .run(move |state| {
+                // Interpolated in logical coordinates, which every position maps to
+                let start = state.logical_position(id, from)?;
+                let end = state.logical_position(id, to)?;
+                let point = state.free_touch_id();
+                state.touch(
+                    id,
+                    &[TouchChange::Down {
+                        id: point,
+                        at: from,
+                    }],
+                )?;
+                Ok::<_, InputError>((point, start, end))
+            })
+            .await?;
+        let (point, start, end) = match down {
+            Ok(down) => down,
+            Err(err) => return Ok(Err(err.to_string())),
+        };
+        let mut result = Ok(());
+        for step in 1..=steps.max(1) {
+            tokio::time::sleep(STEP_DELAY).await;
+            let t = f64::from(step) / f64::from(steps.max(1));
+            let at = Position::Logical(Point::from((
+                start.x + (end.x - start.x) * t,
+                start.y + (end.y - start.y) * t,
+            )));
+            result = self
+                .driver
+                .run(move |state| state.touch(id, &[TouchChange::Motion { id: point, at }]))
+                .await?;
+            if result.is_err() {
                 break;
             }
-            tokio::time::sleep(TEXT_INPUT_POLL).await;
         }
-        self.input(id, move |state| state.insert_text(id, &text))
-            .await
+        let commits = self
+            .driver
+            .run(move |state| {
+                // Fails only if the window or the touchscreen is gone, which lifted it
+                let _ = state.touch(id, &[TouchChange::Up { id: point }]);
+                state.tessera().commits(id)
+            })
+            .await?;
+        if result.is_ok() && self.settle {
+            self.driver.settle(id, commits).await?;
+        }
+        Ok(result.map_err(|err| err.to_string()))
     }
 
     async fn drag(
@@ -342,7 +533,7 @@ impl Run<'_> {
         // start drag and drop) rather than a jump
         let mut result = Ok(());
         for step in 1..=steps.max(1) {
-            tokio::time::sleep(DRAG_STEP_DELAY).await;
+            tokio::time::sleep(STEP_DELAY).await;
             let t = f64::from(step) / f64::from(steps.max(1));
             result = self
                 .driver
@@ -413,6 +604,115 @@ impl Run<'_> {
     }
 }
 
+impl Driver {
+    /// Gives a window keyboard focus and waits up to 500 ms for its focused text
+    /// field, if it has one, to enable text input: clients do so after getting focus.
+    pub(crate) async fn focus_text_input(&self, id: WindowId) -> Result<Outcome, Stopped> {
+        let focused = self.run(move |state| state.focus_window(id)).await?;
+        if let Err(err) = focused {
+            return Ok(Err(err.to_string()));
+        }
+        let deadline = Instant::now() + TEXT_INPUT_WAIT;
+        while Instant::now() < deadline {
+            let active = self
+                .run(move |state| state.text_input_window() == Some(id))
+                .await?;
+            if active {
+                break;
+            }
+            tokio::time::sleep(TEXT_INPUT_POLL).await;
+        }
+        Ok(Ok(()))
+    }
+}
+
+/// How to scroll ([`Input::Scroll`]), beyond whole clicks of a mouse wheel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScrollStyle {
+    pub(crate) source: ScrollSource,
+    /// Frames per click for wheels, as a high-resolution wheel sends them, or in all
+    /// for finger and continuous scrolling (sent 10 ms apart).
+    pub(crate) frames: u32,
+    /// For finger and continuous scrolling: the distance in logical pixels, if not
+    /// 15 per click.
+    pub(crate) pixels: Option<f64>,
+    /// For finger and continuous scrolling: whether to end with a stop (the fingers
+    /// lifting).
+    pub(crate) stop: bool,
+    /// Natural scrolling: the content moves the other way than the fingers or wheel.
+    pub(crate) inverted: bool,
+}
+
+impl Default for ScrollStyle {
+    /// Whole wheel clicks.
+    fn default() -> Self {
+        Self {
+            source: ScrollSource::Wheel,
+            frames: 1,
+            pixels: None,
+            stop: true,
+            inverted: false,
+        }
+    }
+}
+
+impl ScrollStyle {
+    /// The frames of scrolling `clicks` on an axis, negative for up or left.
+    fn frames(&self, axis: Axis, clicks: i32) -> Vec<Scroll> {
+        let sign = f64::from(clicks.signum());
+        let count = self.frames.max(1) as i32;
+        let frame = |distance: f64, v120: i32, stop: bool| {
+            let values = AxisScroll {
+                distance,
+                v120,
+                stop,
+            };
+            let (horizontal, vertical) = match axis {
+                Axis::Horizontal => (values, AxisScroll::default()),
+                Axis::Vertical => (AxisScroll::default(), values),
+            };
+            Scroll {
+                source: self.source,
+                horizontal,
+                vertical,
+                inverted: self.inverted,
+            }
+        };
+        match self.source {
+            ScrollSource::Wheel | ScrollSource::WheelTilt => {
+                // Each click split into frames whose 120ths add up to 120
+                let click: Vec<Scroll> = (0..count)
+                    .map(|i| {
+                        let v120 = CLICK_V120 * (i + 1) / count - CLICK_V120 * i / count;
+                        let distance = CLICK_PIXELS * f64::from(v120) / f64::from(CLICK_V120);
+                        frame(distance * sign, v120 * clicks.signum(), false)
+                    })
+                    .collect();
+                (0..clicks.unsigned_abs())
+                    .flat_map(|_| click.iter().copied())
+                    .collect()
+            }
+            ScrollSource::Finger | ScrollSource::Continuous => {
+                let distance =
+                    (self.pixels).unwrap_or(CLICK_PIXELS * f64::from(clicks.unsigned_abs()));
+                let mut frames = Vec::new();
+                if distance > 0.0 {
+                    let total = f64::from(count);
+                    frames.extend((0..count).map(|i| {
+                        let i = f64::from(i);
+                        let step = distance * (i + 1.0) / total - distance * i / total;
+                        frame(step * sign, 0, false)
+                    }));
+                }
+                if self.stop {
+                    frames.push(frame(0.0, 0, true));
+                }
+                frames
+            }
+        }
+    }
+}
+
 /// The modifier keys to hold for an action.
 fn parse_modifiers(state: &mut Agent, text: &Option<String>) -> Result<Vec<Keycode>, InputError> {
     state.parse_keys(text.as_deref().unwrap_or_default())
@@ -439,5 +739,66 @@ fn press_keys(state: &mut Agent, keys: &[Keycode]) -> Result<(), InputError> {
 fn release_keys(state: &mut Agent, keys: &[Keycode]) {
     for &key in keys.iter().rev() {
         let _ = state.tessera_mut().key(key, KeyState::Released);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (distance, v120, stop) of each frame's vertical scroll.
+    fn vertical(frames: &[Scroll]) -> Vec<(f64, i32, bool)> {
+        (frames.iter())
+            .map(|frame| {
+                let v = frame.vertical;
+                (v.distance, v.v120, v.stop)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scroll_frames() {
+        let wheel = ScrollStyle::default();
+        assert_eq!(
+            vertical(&wheel.frames(Axis::Vertical, -2)),
+            [(-15.0, -120, false), (-15.0, -120, false)]
+        );
+        // A high-resolution wheel's click
+        let hires = ScrollStyle { frames: 3, ..wheel };
+        assert_eq!(
+            vertical(&hires.frames(Axis::Vertical, 1)),
+            [(5.0, 40, false), (5.0, 40, false), (5.0, 40, false)]
+        );
+        let finger = ScrollStyle {
+            source: ScrollSource::Finger,
+            frames: 2,
+            pixels: Some(50.0),
+            inverted: true,
+            ..wheel
+        };
+        let frames = finger.frames(Axis::Vertical, 1);
+        assert_eq!(
+            vertical(&frames),
+            [(25.0, 0, false), (25.0, 0, false), (0.0, 0, true)]
+        );
+        assert!(frames.iter().all(|frame| frame.inverted
+            && frame.source == ScrollSource::Finger
+            && frame.horizontal == AxisScroll::default()));
+        // 15 pixels a click, without a stop
+        let frames = ScrollStyle {
+            pixels: None,
+            stop: false,
+            ..finger
+        }
+        .frames(Axis::Horizontal, -2);
+        let distances: Vec<f64> = frames.iter().map(|f| f.horizontal.distance).collect();
+        assert_eq!(distances, [-15.0, -15.0]);
+        // Just the stop
+        let frames = ScrollStyle {
+            pixels: Some(0.0),
+            ..finger
+        }
+        .frames(Axis::Vertical, 1);
+        assert_eq!(vertical(&frames), [(0.0, 0, true)]);
     }
 }

@@ -92,6 +92,12 @@ impl Tessera {
         decorations.negotiated().then(|| decorations.mode())
     }
 
+    /// Whether the compositor offers server-side decorations
+    /// ([`Config::server_side_decorations`](crate::Config::server_side_decorations)).
+    pub fn server_side_decorations(&self) -> bool {
+        self.kde_decoration_state.is_some()
+    }
+
     /// Sets who draws a window's decorations, whatever the app asks for, telling it
     /// now if it uses a decoration protocol, or when it starts to. `None` goes back
     /// to what the app asks for (server-side if it doesn't say). Has no effect

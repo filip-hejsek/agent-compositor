@@ -11,7 +11,7 @@
 //!   window remembers where the pointer last was in it.
 //! - Mistakes are errors: moving the pointer to another window while a button is
 //!   pressed, pressing a pressed button, moving the keyboard focus away from held
-//!   keys (see [`InputError`]).
+//!   keys, moving a touch point that isn't down (see [`InputError`]).
 //!
 //! The agent owns the compositor, and can be the data of its event loop
 //! (`EventLoop<Agent>`), since it borrows as a [`Tessera`].
@@ -30,11 +30,13 @@ mod input;
 mod limits;
 mod preview;
 mod resample;
+mod touch;
 mod zoom;
 
 pub use input::{InputError, Position};
 pub use limits::ImageLimits;
 pub use preview::{PREVIEW_SIZE, Preview};
+pub use touch::TouchChange;
 pub use zoom::{MAX_ZOOM, Zoom, ZoomError};
 
 use input::{ScreenshotFrame, SeatInput, WindowInput};

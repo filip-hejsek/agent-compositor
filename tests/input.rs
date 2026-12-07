@@ -4,6 +4,7 @@ mod common;
 
 use agent_compositor::{
     AxisScroll, Config, InputDevice, InputError, MouseButton, Scroll, ScrollSource, TouchEvent,
+    agent::{self, ImageLimits, Position, TouchChange},
 };
 use common::{Harness, Received, TestClient, TestWindow};
 use smithay::backend::input::{Axis, ButtonState, KeyState};
@@ -302,6 +303,120 @@ fn touch_points_stay_in_their_windows() {
     assert_eq!(
         touch_events(&mut client, &[&a, &b]),
         ["up 0", "frame", "motion 1 to 35,40", "cancel"]
+    );
+}
+
+#[test]
+fn agent_touch_checks_points() {
+    let config = Config {
+        devices: &[InputDevice::Keyboard, InputDevice::Touch],
+        ..Default::default()
+    };
+    let mut harness = common::Harness::agent(config, ImageLimits::default());
+    let mut client = harness.connect();
+    let seat = client.seat();
+    let _keyboard = seat.get_keyboard(&client.qh, ());
+    let _touch = seat.get_touch(&client.qh, ());
+    let a = harness.create_window(&mut client);
+    let b = harness.create_window(&mut client);
+    draw(&mut client, &a);
+    draw(&mut client, &b);
+    harness.roundtrip(&mut client);
+    client.take_received();
+
+    let at = |x: f64, y: f64| Position::Logical((x, y).into());
+    let agent = &mut harness.state;
+    agent
+        .touch(
+            a.id,
+            &[TouchChange::Down {
+                id: 0,
+                at: at(10.0, 20.0),
+            }],
+        )
+        .unwrap();
+    assert_eq!(agent.free_touch_id(), 1);
+    // Mistakes, each sending nothing
+    let mistakes = [
+        (
+            a.id,
+            TouchChange::Down {
+                id: 0,
+                at: at(1.0, 1.0),
+            },
+            agent::InputError::TouchPointDown(0),
+        ),
+        (
+            b.id,
+            TouchChange::Motion {
+                id: 0,
+                at: at(1.0, 1.0),
+            },
+            agent::InputError::TouchPointElsewhere {
+                id: 0,
+                window: a.id,
+            },
+        ),
+        (
+            a.id,
+            TouchChange::Up { id: 5 },
+            agent::InputError::NoTouchPoint(5),
+        ),
+        (
+            a.id,
+            TouchChange::Down {
+                id: 1,
+                at: at(100.0, 1.0),
+            },
+            agent::InputError::OutsideWindow {
+                width: 100,
+                height: 100,
+            },
+        ),
+    ];
+    for (window, change, error) in mistakes {
+        assert_eq!(agent.check_touch(window, &[change]), Err(error.clone()));
+        assert_eq!(agent.touch(window, &[change]), Err(error));
+    }
+    // A point can go down and lift in one frame
+    agent
+        .touch(
+            a.id,
+            &[
+                TouchChange::Up { id: 0 },
+                TouchChange::Down {
+                    id: 0,
+                    at: at(5.0, 5.0),
+                },
+            ],
+        )
+        .unwrap();
+    harness.roundtrip(&mut client);
+    let received = client.take_received();
+    let entered = (received.iter()).any(|received| {
+        matches!(received, Received::Keyboard(_, wl_keyboard::Event::Enter { surface, .. })
+            if *surface == a.surface)
+    });
+    assert!(entered, "putting a point down focuses the window");
+    let touches: Vec<String> = (received.into_iter())
+        .filter_map(|received| match received {
+            Received::Touch(_, wl_touch::Event::Down { id, x, y, .. }) => {
+                Some(format!("down {id} at {x},{y}"))
+            }
+            Received::Touch(_, wl_touch::Event::Up { id, .. }) => Some(format!("up {id}")),
+            Received::Touch(_, wl_touch::Event::Frame) => Some("frame".into()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        touches,
+        ["down 0 at 10,20", "frame", "up 0", "down 0 at 5,5", "frame"]
+    );
+
+    harness.tessera().remove_device(InputDevice::Touch);
+    assert_eq!(
+        harness.state.touch(a.id, &[TouchChange::Up { id: 0 }]),
+        Err(agent::InputError::NoDevice(InputDevice::Touch))
     );
 }
 
