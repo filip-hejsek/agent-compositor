@@ -34,8 +34,6 @@ input and clipboard commands. Next:
   with the CLI and reading the file.
 - Later: a single `tessera` MCP tool (a command line in, text out) on the same
   requests, for hosts without a shell.
-- Standalone mode (`agent-compositor serve`): the control socket without MCP, for
-  scripts and CI. Would replace `examples/stdin.rs`.
 - The manual clock for agents: `FrameClock::Manual` is chosen at startup today.
   Open: switching at runtime (`tessera clock manual|timer`), or a startup option
   for scripted runs only. MCP settling doesn't work under the manual clock, since

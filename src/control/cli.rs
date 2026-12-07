@@ -4,7 +4,8 @@
 //! The compositor is, in this order: the one given with `--socket`; the one in
 //! `$TESSERA_SOCKET` (apps started in a compositor get it); the one whose parent
 //! process is an ancestor of the CLI, which is the MCP host that also runs the
-//! agent's shell (Claude Code is the parent of both); or the only one running.
+//! agent's shell (Claude Code is the parent of both), or the shell that started
+//! `agent-compositor serve`; or the only one running.
 
 use std::{
     fs,
@@ -269,7 +270,8 @@ fn parent_pid(pid: u32) -> Option<u32> {
 }
 
 /// The compositor whose parent is an ancestor of this process (the MCP host that
-/// runs this shell), or else the only one.
+/// runs this shell, or a shell that ran `agent-compositor serve`), or else the only
+/// one.
 fn choose<'a>(instances: &'a [Instance], ancestors: &[u32]) -> Result<&'a Instance, String> {
     let ours: Vec<&Instance> = (instances.iter())
         .filter(|instance| {
@@ -288,11 +290,11 @@ fn choose<'a>(instances: &'a [Instance], ancestors: &[u32]) -> Result<&'a Instan
         ([], []) => Err("no compositor is running".to_owned()),
         ([], _) => Err(format!(
             "several compositors are running (pids {}), and none was started by this \
-             shell's MCP host; pass --socket or set {SOCKET_ENV} (see `tessera instances`)",
+             shell or its MCP host; pass --socket or set {SOCKET_ENV} (see `tessera instances`)",
             list(&instances.iter().collect::<Vec<_>>())
         )),
         (_, _) => Err(format!(
-            "this shell's MCP host started several compositors (pids {}); pass --socket \
+            "this shell or its MCP host started several compositors (pids {}); pass --socket \
              or set {SOCKET_ENV} (see `tessera instances`)",
             list(&ours)
         )),

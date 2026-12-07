@@ -3,7 +3,7 @@
 //! The compositor runs on the calloop event loop on the main thread, and the MCP
 //! server runs on a tokio runtime on a second thread, together with the control
 //! socket ([`crate::control`]); both reach the compositor through a
-//! `Driver` (`src/driver.rs`). The compositor stops when the MCP client disconnects.
+//! `Driver` (`src/driver/`). The compositor stops when the MCP client disconnects.
 
 use std::{
     error::Error,
@@ -12,7 +12,6 @@ use std::{
     path::PathBuf,
     process::ExitStatus,
     sync::{Arc, Mutex},
-    thread,
     time::Duration,
 };
 
@@ -33,18 +32,13 @@ use serde::{Deserialize, Serialize};
 use smithay::{
     backend::input::ButtonState,
     input::pointer::CursorImageStatus,
-    reexports::{
-        calloop::{EventLoop, channel},
-        wayland_server::Display,
-    },
     utils::{Physical, Size},
 };
 
 use crate::{
     ClipboardError, Commits, Config, Event, MouseButton, Screenshot, Selection, Tessera, WindowId,
     agent::{Agent, ImageLimits},
-    control,
-    driver::{AppSpec, Driver, EventHub, Job, START_TIMEOUT, StartError, Stopped},
+    driver::{self, AppSpec, Driver, EventHub, START_TIMEOUT, StartError, Stopped},
 };
 
 mod actions;
@@ -103,67 +97,20 @@ const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(2);
 /// Logs must not go to stdout. Programs started by the compositor get `/dev/null` as
 /// stdin, and their stdout and stderr are captured and copied to stderr.
 pub fn run_stdio(config: Config, image_limits: ImageLimits) -> Result<(), Box<dyn Error>> {
-    let mut event_loop: EventLoop<Agent> = EventLoop::try_new()?;
-    let display: Display<Tessera> = Display::new()?;
-    let mut tessera = Tessera::new(&mut event_loop, display, config);
-    tracing::info!("listening on {:?}", tessera.socket_name);
-    let control_socket = control::ControlSocket::bind()?;
-    tracing::info!("control socket at {:?}", control_socket.path());
-    tessera.set_app_env(control::SOCKET_ENV, control_socket.path());
-    let mut state = Agent::new(tessera, image_limits);
-
-    let events = EventHub::default();
-    let (job_sender, job_channel) = channel::channel::<Job>();
-    event_loop
-        .handle()
-        .insert_source(job_channel, |event, _, state| match event {
-            channel::Event::Msg(job) => job(state),
-            // The server is gone, so the client disconnected
-            channel::Event::Closed => state.tessera().loop_signal.stop(),
-        })?;
-
-    let driver = Driver::new(job_sender, events.clone());
-    let server_thread = thread::Builder::new()
-        .name("mcp".into())
-        .spawn(move || serve_stdio(driver, control_socket))?;
-
-    event_loop.run(None, &mut state, |state| {
-        state.tessera_mut().refresh();
-        events.dispatch(state);
-    })?;
-
-    match server_thread.join() {
-        Ok(result) => result.map_err(|err| err as Box<dyn Error>),
-        Err(_) => Err("MCP server thread panicked".into()),
-    }
-}
-
-/// Serves MCP on stdio and the control socket, until the MCP client disconnects.
-/// Dropping the job channel's sender at the end stops the compositor.
-fn serve_stdio(
-    driver: Driver,
-    control_socket: control::ControlSocket,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(async {
-        let listener = control_socket.listen()?;
-        let control = tokio::spawn(control::serve(listener, driver.clone()));
-        let server = Server::new(driver)
+    let notes = Notes::default();
+    let events = EventHub {
+        notes: Some(notes.clone()),
+        ..EventHub::default()
+    };
+    driver::run(config, image_limits, events, |driver, _| async move {
+        let server = Server::new(driver, notes)
             .serve(rmcp::transport::stdio_pipes())
-            .await;
-        let result = match server {
-            Ok(server) => server.waiting().await.map(|_| ()).map_err(Into::into),
-            Err(err) => Err(err.into()),
-        };
-        control.abort();
-        result
-    });
-    // Ends the control connections' tasks, which hold job senders
-    drop(runtime);
-    drop(control_socket);
-    result
+            .await?;
+        // Until the client disconnects
+        server.waiting().await?;
+        Ok(())
+    })
+    .map_err(|err| err as Box<dyn Error>)
 }
 
 /// Notes about compositor events for the agent, waiting for the next tool result.
@@ -440,7 +387,7 @@ fn selection_name(selection: Selection) -> String {
 
 #[tool_router]
 impl Server {
-    fn new(driver: Driver) -> Self {
+    fn new(driver: Driver, notes: Notes) -> Self {
         let mut tool_router = Self::tool_router();
         for route in tool_router.map.values_mut() {
             schema::tidy_tool(&mut route.attr);
@@ -450,7 +397,7 @@ impl Server {
             .and_then(|exe| Some(exe.parent()?.join("tessera")))
             .filter(|cli| cli.is_file());
         Self {
-            notes: driver.events.notes.clone(),
+            notes,
             driver,
             cli,
             tool_router,

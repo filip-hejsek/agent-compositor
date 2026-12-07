@@ -50,7 +50,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `pointer_axis()`,
   `touch()`, `key()`, `type_text()`, `find_key()`, ...), and `set_app_env()`
   for drivers' variables in apps' environment. Drivers (the MCP server and
-  control socket, `examples/stdin.rs`, the tests) are built only on that API.
+  control socket, the tests) are built only on that API.
 - Tessera is split from the agent policy built on it. The core is exact
   and unopinionated: positions in logical coordinates relative to the window
   geometry, input sent as asked (pressing a pressed button sends a second press),
@@ -70,7 +70,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   behaviour they collide with into the agent layer.
 - `Agent` owns the `Tessera` and is the event loop's data (`EventLoop<Agent>`):
   `Tessera::new` takes any loop whose data borrows as a `Tessera` (`BorrowMut`), so
-  tests and the stdin example keep `EventLoop<Tessera>`. Core methods are reached
+  tests keep `EventLoop<Tessera>`. Core methods are reached
   through `tessera()`/`tessera_mut()`, not `Deref`, so it is visible which layer a
   call goes to and a missing agent method can't silently fall through to the
   unchecked core one. Rejected: keeping the agent's state inside `Tessera` (the
@@ -527,7 +527,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 
 - Apps are started by `Tessera::spawn`, for every driver. They get
   `WAYLAND_DISPLAY` pointing at the compositor. Their stdin is `/dev/null`, because
-  the compositor's stdin and stdout belong to the driver (the MCP connection).
+  the compositor's stdin and stdout belong to the driver (the MCP connection, or
+  standalone mode's command).
 - Apps' stdout and stderr are captured (`Tessera::app_output`): a pipe each, read by
   a thread each, which also copies the bytes to the compositor's stderr, so the log
   keeps them (the smoke test reads the GTK app's lines there). The text is kept per
@@ -593,7 +594,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
 - The shim is an ordinary program, started with `std::process::Command`: the
   supervising program itself, re-executed through `/proc/self/exe` with
   `--proctree-shim`, if its `main` calls `run_shim_if_requested` first (the
-  compositor and the stdin example do), or else the `proctree-shim` binary, found
+  compositor does), or else the `proctree-shim` binary, found
   next to the program or in `PATH` (test binaries, which can't hook `main`).
   Rejected: forking the shim without exec, which limits it to async-signal-safe
   code (no allocation, raw system calls) for little gain.
@@ -645,12 +646,11 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   apart from the MCP server, unable to reach the socket, is unsupported: the server
   runs arbitrary programs anyway.
 - `tessera` is a second binary of the package (`src/bin/tessera.rs`), so the
-  instructions can name it by path. It uses clap; the server's four options stay
+  instructions can name it by path. It uses clap; the server's options stay
   hand-parsed.
-- Output is a line per item, `key=value` with strings quoted like Rust literals (as
-  in the stdin example); `--json` prints results (nothing for null) and events as
-  JSON lines. Errors go to stderr with exit status 1, usage errors 2, so `&&` chains
-  stop at a failure.
+- Output is a line per item, `key=value` with strings quoted like Rust literals;
+  `--json` prints results (nothing for null) and events as JSON lines. Errors go
+  to stderr with exit status 1, usage errors 2, so `&&` chains stop at a failure.
 - Exact, like the core: `windows` sizes and screenshots are at full resolution;
   `screenshot --fit` scales down to the MCP image limits. A CLI screenshot doesn't
   become the window's latest screenshot for the MCP tools
@@ -720,9 +720,29 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   batch of events they are turned off once no live subscriber wants them, so a
   closed connection stops them without waiting for its next event.
 
-## stdin driver
+## Standalone mode
 
-- Kept as `examples/stdin.rs` for debugging, once the MCP server became the main
-  binary.
-- stdin is read on a separate thread, because that works for any kind of stdin (a
-  pipe, a terminal, a regular file), unlike polling it.
+- `agent-compositor serve [OPTIONS] [COMMAND [ARGS]...]` runs the compositor with
+  the control socket and no MCP server, for scripts and CI. It replaced
+  `examples/stdin.rs`, whose two plain-text commands the CLI covers. It shares the
+  MCP server's runner (`driver::run`: compositor on the main thread, servers on a
+  tokio runtime on a second one); `EventHub` keeps no MCP notes then, since nobody
+  would read them.
+- With a command, it runs it like `xvfb-run` or `dbus-run-session`: with the
+  variables apps get (`Tessera::command`), but the compositor's own stdio and
+  working directory, not in a process tree, and exits with its status (128 plus
+  the signal for a killed command), so a CI step is one command with no race for
+  the socket. `SIGTERM` and `SIGHUP` are passed on to the command; `SIGINT` isn't,
+  since Ctrl-C reaches the command from the terminal already, and sending it twice
+  can cut its cleanup short.
+- Without one, it prints `display="…" socket="…"` on stdout once ready (in the
+  CLI's format) and runs until `SIGINT`, `SIGTERM` or `SIGHUP`, exiting with 0.
+  It doesn't stop when stdin closes, so it can run in the background (`&` gives it
+  `/dev/null`). The CLI finds it like an MCP server: its parent, the shell, is an
+  ancestor of the CLI.
+- Signals are handled with tokio (`signal`), on the servers' thread, rather than
+  calloop's signalfd source, which needs them blocked in every thread; the command
+  is waited for with `tokio::process`. Neither reaps other children.
+- The options are hand-parsed like the server's, with `serve` as the first
+  argument; the command starts at the first argument that isn't an option, or after
+  `--`, and may be non-UTF-8.

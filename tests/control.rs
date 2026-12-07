@@ -6,9 +6,20 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
+    sync::{Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
 };
+
+/// Held by each test while its servers run: the CLI finds a server by itself only if
+/// it is the only one this process started.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// The server, running until dropped (which closes its stdin, like an MCP client
 /// disconnecting).
@@ -79,6 +90,7 @@ impl Drop for Server {
 
 #[test]
 fn cli() {
+    let _serial = serial();
     let server = Server::start();
 
     let instances = server.ok(&["instances"]);
@@ -271,4 +283,78 @@ fn cli() {
     let socket = server.socket.clone();
     drop(server);
     assert!(!socket.exists(), "the socket is removed on exit");
+}
+
+/// Standalone mode, with a command and without.
+#[test]
+fn standalone() {
+    let _serial = serial();
+    let server = env!("CARGO_BIN_EXE_agent-compositor");
+    let tessera = env!("CARGO_BIN_EXE_tessera");
+
+    // The command gets the compositor's variables, and its status is the server's;
+    // apps are stopped when it exits
+    let script = "test -n \"$WAYLAND_DISPLAY\" && \"$1\" --json windows && \
+                  \"$1\" run --no-wait sleep 100 && exit 7";
+    let output = Command::new(server)
+        .args(["serve", "--scale", "2", "sh", "-c", script, "sh", tessera])
+        .env_remove("TESSERA_SOCKET")
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let pid = stdout.strip_prefix("[]\n").expect(&stdout);
+    let pid = pid.trim().strip_prefix("pid=").expect(&stdout);
+    // Its shim stops it once the compositor is gone
+    let start = Instant::now();
+    while PathBuf::from(format!("/proc/{pid}")).exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the app is stopped"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let status = Command::new(server)
+        .args(["serve", "--", "sh", "-c", "kill -9 $$"])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(128 + 9));
+
+    // Without a command: a line once ready, then until SIGTERM
+    let mut child = Command::new(server)
+        .arg("serve")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let socket = ready
+        .trim()
+        .split_once(" socket=")
+        .and_then(|(display, socket)| {
+            assert!(display.starts_with("display=\"wayland-"), "{ready}");
+            socket.strip_prefix('"')?.strip_suffix('"')
+        })
+        .expect(&ready)
+        .to_owned();
+    let output = Command::new(tessera)
+        .args(["--socket", &socket, "windows"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    assert!(child.wait().unwrap().success());
+    assert!(
+        !PathBuf::from(socket).exists(),
+        "the socket is removed on exit"
+    );
 }

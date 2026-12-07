@@ -7,16 +7,29 @@
 //! over a calloop channel, and results come back over oneshot channels.
 
 use std::{
+    error::Error,
     ffi::OsString,
     fmt,
+    future::Future,
     path::PathBuf,
+    thread,
     time::{Duration, Instant},
 };
 
-use smithay::reexports::calloop::channel::Sender;
+use smithay::reexports::{
+    calloop::{
+        EventLoop,
+        channel::{self, Sender},
+    },
+    wayland_server::Display,
+};
 use tokio::sync::oneshot;
 
-use crate::{Commits, Event, Tessera, WindowId, agent::Agent, control, mcp};
+use crate::{
+    Commits, Config, Event, Tessera, WindowId,
+    agent::{Agent, ImageLimits},
+    control, mcp,
+};
 
 mod input;
 
@@ -40,6 +53,88 @@ pub(crate) const START_POLL: Duration = Duration::from_millis(20);
 /// because apps often draw a few times while they start.
 pub(crate) const START_SETTLE_MAX: Duration = Duration::from_secs(2);
 
+/// An error from running the compositor or its servers.
+pub(crate) type BoxError = Box<dyn Error + Send + Sync>;
+
+/// Runs the compositor on this thread, and `server` with the control socket on a
+/// tokio runtime on a second thread, until `server`'s future returns; then the
+/// compositor stops, and so do the apps started in it. Returns what `server`
+/// returned.
+///
+/// `events` decides whether MCP notes are kept.
+pub(crate) fn run<T, F, Fut>(
+    config: Config,
+    image_limits: ImageLimits,
+    events: EventHub,
+    server: F,
+) -> Result<T, BoxError>
+where
+    T: Send + 'static,
+    F: FnOnce(Driver, &control::ControlSocket) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<T, BoxError>>,
+{
+    let mut event_loop: EventLoop<Agent> = EventLoop::try_new()?;
+    let display: Display<Tessera> = Display::new()?;
+    let mut tessera = Tessera::new(&mut event_loop, display, config);
+    tracing::info!("listening on {:?}", tessera.socket_name);
+    let control_socket = control::ControlSocket::bind()?;
+    tracing::info!("control socket at {:?}", control_socket.path());
+    tessera.set_app_env(control::SOCKET_ENV, control_socket.path());
+    let mut state = Agent::new(tessera, image_limits);
+
+    let (job_sender, job_channel) = channel::channel::<Job>();
+    event_loop
+        .handle()
+        .insert_source(job_channel, |event, _, state| match event {
+            channel::Event::Msg(job) => job(state),
+            // The server is done
+            channel::Event::Closed => state.tessera().loop_signal.stop(),
+        })
+        .map_err(|err| err.error)?;
+
+    let driver = Driver::new(job_sender, events.clone());
+    let server_thread = thread::Builder::new()
+        .name("server".into())
+        .spawn(move || serve(driver, control_socket, server))?;
+
+    event_loop.run(None, &mut state, |state| {
+        state.tessera_mut().refresh();
+        events.dispatch(state);
+    })?;
+
+    match server_thread.join() {
+        Ok(result) => result,
+        Err(_) => Err("the server thread panicked".into()),
+    }
+}
+
+/// Runs `server` and the control socket, until `server`'s future returns. Dropping
+/// the job channel's sender at the end stops the compositor.
+fn serve<T, F, Fut>(
+    driver: Driver,
+    control_socket: control::ControlSocket,
+    server: F,
+) -> Result<T, BoxError>
+where
+    F: FnOnce(Driver, &control::ControlSocket) -> Fut,
+    Fut: Future<Output = Result<T, BoxError>>,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(async {
+        let listener = control_socket.listen()?;
+        let control = tokio::spawn(control::serve(listener, driver.clone()));
+        let result = server(driver, &control_socket).await;
+        control.abort();
+        result
+    });
+    // Ends the control connections' tasks, which hold job senders
+    drop(runtime);
+    drop(control_socket);
+    result
+}
+
 /// How long to wait for the rest of an app's output after it exited, and how much of
 /// its end failures show.
 const OUTPUT_CLOSE_WAIT: Duration = Duration::from_millis(200);
@@ -58,6 +153,8 @@ impl fmt::Display for Stopped {
         f.write_str("the compositor has stopped")
     }
 }
+
+impl Error for Stopped {}
 
 /// A handle on the compositor thread, for the servers.
 #[derive(Clone)]
@@ -283,10 +380,10 @@ impl Driver {
 }
 
 /// Hands the compositor's events to whoever wants them: the notes for the next MCP
-/// result, and the control socket's subscribers.
+/// result, if there is an MCP server, and the control socket's subscribers.
 #[derive(Clone, Default)]
 pub(crate) struct EventHub {
-    pub(crate) notes: mcp::Notes,
+    pub(crate) notes: Option<mcp::Notes>,
     pub(crate) subscribers: control::Subscribers,
 }
 
@@ -300,7 +397,9 @@ impl EventHub {
         for event in events {
             log_event(tessera, &event);
             self.subscribers.publish(tessera, &event);
-            self.notes.push(tessera, event);
+            if let Some(notes) = &self.notes {
+                notes.push(tessera, event);
+            }
         }
         self.subscribers.update_reports(state.tessera_mut());
     }

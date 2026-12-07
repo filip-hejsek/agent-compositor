@@ -39,8 +39,9 @@ cargo build --release
 ## Running
 
 `agent-compositor` is an MCP server on stdio: the MCP client starts it and talks to it
-over stdin and stdout. It exits when the client disconnects. For example, with Claude
-Code:
+over stdin and stdout. It exits when the client disconnects (`agent-compositor serve`
+runs it without MCP; see [Standalone mode](#standalone-mode-serve)). For example,
+with Claude Code:
 
 ```sh
 claude mcp add agent-compositor -- /path/to/agent-compositor
@@ -165,10 +166,34 @@ with exit status 1. Waits give up after `--timeout` seconds (default 10).
 `tessera help <command>` has the details.
 
 `tessera` finds the compositor by itself: the one in `TESSERA_SOCKET` (set for apps
-started in it), else the one started by the same MCP host as the shell, else the
-only one running; `--socket` picks one. Each compositor listens on
+started in it), else the one started by the same MCP host as the shell (or by the
+shell itself), else the only one running; `--socket` picks one. Each compositor listens on
 `$XDG_RUNTIME_DIR/agent-compositor/<pid>.sock`, one JSON request per connection
 (see `control::protocol`), so other clients are easy to write.
+
+### Standalone mode (`serve`)
+
+`agent-compositor serve` runs the compositor with the control socket and no MCP
+server, for scripts and CI, and for trying apps by hand. It takes the same options.
+Given a command, it runs it with `WAYLAND_DISPLAY` and `TESSERA_SOCKET` set, and
+exits with its status once it exits (128 plus the signal's number if a signal killed
+it), stopping the apps started in it:
+
+```sh
+agent-compositor serve ./ui-test.sh
+agent-compositor serve --scale 2 -- sh -c 'tessera run ./myapp && tessera screenshot 1 -o app.png'
+```
+
+The command keeps the compositor's stdin, stdout and working directory; `SIGTERM`
+and `SIGHUP` are passed on to it. Without a command, it prints a line once ready and
+runs until `SIGINT`, `SIGTERM` or `SIGHUP`:
+
+```
+$ agent-compositor serve &
+display="wayland-1" socket="/run/user/1000/agent-compositor/4242.sock"
+$ tessera run weston-terminal
+$ tessera events
+```
 
 ### Library
 
@@ -185,33 +210,9 @@ The compositor is a library, in three layers:
   needs: images scaled down to the limits, positions in screenshot pixels, and
   errors for input mistakes such as releasing a button that isn't pressed.
 - `agent_compositor::mcp::run_stdio(config, image_limits)` runs the MCP server and
-  the control socket on an `Agent`. They run on a tokio runtime on a second thread
-  and send work to the compositor over a channel.
-
-`examples/stdin.rs` drives the compositor with plain-text commands, which is handy for
-debugging (`cargo run --example stdin`):
-
-| Command | Effect |
-| --- | --- |
-| `start <program> [args...]` | Starts a program in the compositor. Arguments are split on whitespace (no quoting). |
-| `screenshot <window-id> <path>` | Saves a PNG of the window, including its popups, at full resolution. |
-
-Example session (`>` marks input):
-
-```
-ready display="wayland-1"
-> start weston-terminal
-started pid=4242
-window-created id=1 pid=4242 app_id="org.freedesktop.weston.wayland-terminal" title="Terminal"
-> screenshot 1 term.png
-screenshot id=1 width=724 height=422 path="term.png"
-window-title id=1 title="..."
-window-destroyed id=1
-exited pid=4242 code=0
-```
-
-Errors are reported as `error <message>`. Strings are quoted and escaped like Rust
-string literals.
+  the control socket on an `Agent`, and `control::run_standalone` the control socket
+  alone. They run on a tokio runtime on a second thread and send work to the
+  compositor over a channel.
 
 ## Testing
 

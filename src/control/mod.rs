@@ -5,7 +5,8 @@
 //! tokens until it is used, and can be scripted. The compositor listens on a Unix
 //! socket, `$XDG_RUNTIME_DIR/agent-compositor/<pid>.sock`, and serves requests on it
 //! ([`protocol`]) alongside the MCP server, on the same compositor: window IDs are
-//! shared.
+//! shared. Standalone mode ([`run_standalone`], `agent-compositor serve`) serves it
+//! without an MCP server.
 //!
 //! The CLI ([`cli::main`]) finds the right compositor by itself: see
 //! [`cli`].
@@ -41,6 +42,9 @@ use crate::{
 pub mod cli;
 mod input;
 pub mod protocol;
+mod standalone;
+
+pub use standalone::run_standalone;
 
 use protocol::{
     AppEntry, BufferEntry, ClientEntry, CommitEntry, DamageEntry, EventInfo, EventsArgs, ExitInfo,
