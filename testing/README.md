@@ -62,10 +62,11 @@ with Client(log="run.log") as c:
   `ensure_surface_for_gicon: assertion failed`; `GLYCIN_DISABLE_SANDBOX=1` didn't
   help (glycin 2.2.6). The GTK test app avoids icons by having no title bar, whose
   close button is one. Other GTK apps may crash this way in such containers.
-- `chromium.sh` keeps Chromium's profile in `$TMPDIR` (else `/tmp`), so smoke
-  tests running at the same time (from other checkouts) need different `TMPDIR`s:
-  otherwise Chromium hands over to the other test's browser, and `start_app` gets
-  no window.
+- `chromium.sh` gives each compositor its own Chromium profile, in
+  `$XDG_RUNTIME_DIR` and named after `$WAYLAND_DISPLAY`, so smoke tests running at
+  the same time don't share a browser. Instances in one compositor share it: the
+  second hands its window over to the first and exits. The first removes the
+  profile when Chromium exits.
 - `chromium.sh` runs the first of `chromium`, `chromium-browser` and `google-chrome`
   on `PATH`, adding `--no-sandbox` as root. Chrome for Testing works too:
   `--disable-infobars` hides its banner, which would move the page down. Chromium's

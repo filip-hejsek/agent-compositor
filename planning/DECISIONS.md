@@ -26,6 +26,12 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   listening socket.
 - `smoke_test.py` builds `gtk-test-app` when the binary is older than its source:
   checks that depend on its layout must not run against an older build.
+- `chromium.sh` keeps a Chromium profile per compositor (in `$XDG_RUNTIME_DIR`,
+  named after `$WAYLAND_DISPLAY`): smoke tests running at the same time must not
+  share a browser, but the smoke test needs a second instance to hand over to the
+  first. The instance that creates the profile waits for Chromium and removes it,
+  so its pid, not Chromium's, is the app's. Rejected: a fixed profile under
+  `$TMPDIR` (concurrent tests clashed); a new profile per run (no handovers).
 - The `tests/` harness (`tests/common/`) runs the compositor and its clients on the
   test's thread, in lockstep: `Harness::roundtrip` dispatches the compositor and a
   client (non-blocking reads) until the client's `wl_display.sync` is done, so a

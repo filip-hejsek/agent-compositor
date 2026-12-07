@@ -141,6 +141,7 @@ def test_chromium():
     with Client(log="chromium.log") as c:
         r = c.call("start_app", program="./chromium.sh", screenshot=True)
         window = r["structuredContent"]["window"]
+        pid = r["structuredContent"]["pid"]  # chromium.sh's, not the window's
         check("start_app returns the window", window["title"] == "ready")
         check("start_app with a screenshot", save_image(r, "chromium-0.png"))
         wid = window["id"]
@@ -241,8 +242,7 @@ def test_chromium():
             notes += notes_of(c.call("wait", duration=1))
         check(
             f"last window closed and app exit ({notes})",
-            notes
-            == [f"Window {wid} closed.", f"App exited: pid={window['pid']} code=0"],
+            notes == [f"Window {wid} closed.", f"App exited: pid={pid} code=0"],
         )
 
 
