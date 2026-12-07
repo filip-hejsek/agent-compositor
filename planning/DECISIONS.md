@@ -742,7 +742,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   before ending; `--cancel` ends any gesture cancelled. Scrolling doesn't cancel a
   hold, as libinput does when resting fingers start to move: `gesture hold --cancel`
   before `scroll --source finger` does it by hand. Checked with GTK 3, which reports
-  swipes and pinches but has no holds. CLI only, not MCP tools.
+  swipes and pinches but has no holds, and Chromium, where a pinch zooms the page
+  and a hold (cancelled or not) stops kinetic scrolling. CLI only, not MCP tools.
 - `events --commits` adds a `committed` line per applied commit (window, client,
   surface protocol ID, role, buffer change, current buffer, damage, clock time;
   rectangles `WxH+X+Y`, surface and buffer damage as separate keys in text and in

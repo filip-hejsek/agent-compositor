@@ -1037,8 +1037,8 @@ def test_cli():
 
 
 def test_cli_chromium():
-    """Touch in Chromium, whose lists scroll by touch (GTK 3's don't), and server-side
-    decorations."""
+    """Touch in Chromium, whose lists scroll by touch (GTK 3's don't), touchpad holds
+    and pinches (GTK 3 has no holds), and server-side decorations."""
     with Client(log="cli-chromium.log", args=["--server-side-decorations"]):
         tessera("device", "add", "touch")
         r = tessera("run", "--timeout", "15", "./chromium.sh")
@@ -1056,6 +1056,29 @@ def test_cli_chromium():
         check("swipe scrolls the list", "scroll=" in title())
         tessera("tap", w, "--at", "358,18")
         check("tap", "btn1" in title())
+
+        # Touchpad gestures: resting fingers stop kinetic scrolling, pinches zoom
+        def scroll_top():
+            return int(re.findall(r"scroll=(\d+)", title())[-1])
+
+        finger = ["--source", "finger", "--at", "200,200"]
+        tessera("scroll", w, "up", *finger, "--pixels", "5000")
+        # Without a hold, this flings the 1600-pixel list to its end in about 0.7 s
+        tessera(
+            "scroll", w, "down", *finger, "--pixels", "40", "--steps", "8", "--no-wait"
+        )
+        time.sleep(0.05)
+        tessera("gesture", "hold", w, "--seconds", "0.1")
+        stopped = scroll_top()
+        time.sleep(0.5)
+        check(
+            f"a hold stops kinetic scrolling (at {stopped})",
+            0 < stopped < 1600 and scroll_top() == stopped,
+        )
+        tessera("gesture", "pinch", w, "--at", "200,200", "--scale", "2")
+        check("a pinch zooms", title().endswith("zoom=2.00"))
+        tessera("gesture", "pinch", w, "--scale", "0.5")
+        check("and back", title().endswith("zoom=1.00"))
         # Chromium keeps the mode it started with
         r = tessera("decorations", w, "client")
         check("decorations sets the mode", r.stdout.strip() == "client")

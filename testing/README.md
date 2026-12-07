@@ -15,8 +15,8 @@ has unit tests and a few protocol-level tests with a minimal Wayland client
   and a large output with scaled-down screenshots against both test apps, and the
   `tessera` CLI with the GTK app (`cli`: input, scroll sources, touchpad gestures,
   touch, text input,
-  commit events, app output) and Chromium (`cli_chromium`: swipes, taps and server-side
-  decorations). Run it after any
+  commit events, app output) and Chromium (`cli_chromium`: swipes, taps, a touchpad
+  hold stopping kinetic scrolling, pinch zoom, and server-side decorations). Run it after any
   change to input or rendering.
 - `gtk-test-app.c`: a GTK 3 window (menu bar whose File → Dialog opens a dialog,
   entry, button, scrolled list of a fixed height, so that the wheel step doesn't

@@ -20,5 +20,6 @@ spin.onclick = () => { out.textContent = 'SPIN'; out.classList.add('spin'); repo
 document.addEventListener('keydown', e => { if (e.key == 'F2') window.resizeTo(600, 400); });
 sel.onchange = () => report('sel=' + sel.value);
 document.addEventListener('contextmenu', e => { e.preventDefault(); report('ctx'); });
+visualViewport.onresize = () => report('zoom=' + visualViewport.scale.toFixed(2));
 document.addEventListener('mouseup', e => { const s = getSelection().toString(); if (s) report('sel-text=' + s.slice(0,20)); });
 </script></body></html>
