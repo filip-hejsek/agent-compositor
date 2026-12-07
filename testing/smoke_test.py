@@ -399,6 +399,12 @@ def test_windows():
         c.screenshot(chromium, "windows-chromium-popup.png")
         c.call("key", window_id=chromium, text="Escape")
         check("popup closed", info(chromium)["size"] == [500, 60])
+        c.call("left_click", window_id=chromium, coordinate=[433, 42])
+        r = tessera("dismiss-popups", str(chromium))
+        check(
+            "dismiss-popups closes Chromium's popup",
+            r.stdout.strip() == "dismissed=1" and not info(chromium)["has_popups"],
+        )
         r = c.call(
             "resize_window", window_id=chromium, size=[600, 400], screenshot=True
         )
@@ -907,6 +913,11 @@ def test_cli():
         check("a position outside the window is an error", "outside" in r.stderr)
         r = tessera("mouse-up", w)
         check("mouse-up without mouse-down is an error", r.returncode == 1)
+        tessera("click", w, "--at", "20,13")
+        r = tessera("dismiss-popups", w)
+        check("dismiss-popups closes the menu", r.stdout.strip() == "dismissed=1")
+        r = tessera("windows")
+        check("no popups after dismiss-popups", " popups" not in r.stdout)
         r = tessera("resize", w, "500x350")
         check("resize", r.stdout.strip() == "size=500x350")
         r = tessera("click", w, "--at", "10,10", "--screenshot", "1")

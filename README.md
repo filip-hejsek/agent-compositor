@@ -143,6 +143,7 @@ tessera --json windows | jq '.[].title'
 | `decorations WINDOW [client\|server\|app]` | Prints or sets who draws the window's title bar (setting needs `--server-side-decorations`). |
 | `key WINDOW KEYS...`, `hold-key WINDOW KEYS SECONDS` | Presses keys or combinations in turn (`ctrl+a Delete`), or holds one down. |
 | `focus`, `close`, `resize WINDOW WxH` | Give a window keyboard focus, ask it to close (prints `closed` or `open`), or ask for a size in logical pixels. |
+| `dismiss-popups WINDOW` | Sends the window's popups (menus, tooltips) `popup_done`, as a click elsewhere would, and prints how many, plus `popups` if some stayed open. |
 | `pointer WINDOW` | Prints where the pointer last was in the window, and the cursor the app chose. |
 | `clipboard get`, `clipboard set [TEXT]` | Read or set the clipboard (`--primary` for the primary selection). |
 | `events` | Prints window and app events as they happen (`--window ID` to filter, `--timeout` to stop); `--commits` adds every surface commit with its buffer and damage. |

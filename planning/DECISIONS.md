@@ -42,8 +42,8 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `app_exit()`, `app_window()`, `insert_client()`, `clients()`, `set_clipboard()`,
   `request_clipboard()`, `take_events()`, `window_info()`, `commits()`,
   `screenshot()`, `screenshot_size()`, `close_window()`, `resize_window()`,
-  `refresh()`, `now()`, `advance_clock()`, `send_frames()`, `report_commits()`,
-  `record_window()`, `add_device()`, `remove_device()`, `cursor()`,
+  `dismiss_popups()`, `refresh()`, `now()`, `advance_clock()`, `send_frames()`,
+  `report_commits()`, `record_window()`, `add_device()`, `remove_device()`, `cursor()`,
   `exported_window()`, `text_input()`, `commit_text()`, `set_preedit()`,
   `set_decoration_mode()`, `decoration_mode()`, `server_side_decorations()`, and
   the input methods
@@ -657,6 +657,15 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   size was asked for. `pointer` prints the remembered position, logical or in a
   screenshot's pixels, and the cursor's name. `clipboard get` prints the text
   exactly, up to 64 MiB, with warnings on stderr if it was cut or not UTF-8.
+- `dismiss-popups` (`Tessera::dismiss_popups`) sends `xdg_popup.popup_done` to a
+  window's popups, topmost first, as a compositor does when a click lands outside
+  a grabbing popup (Tessera ignores grabs). The popups stay in Smithay's popup
+  tree until the app destroys them, rather than being dropped with
+  `PopupManager::dismiss_popup`, so screenshots and `has_popups` show whether the
+  app really closed them; the command settles and then prints how many it
+  dismissed and whether popups remain. Input method popups are left alone, as
+  Smithay does: they belong to the input method. A CLI command, not an MCP tool:
+  agents close menus with Escape or a click, as a user would.
 - `run` starts the program in the CLI's working directory, with `-e NAME=VALUE`
   variables, and waits like `start_app` (`--timeout`, 5 s by default). A program
   that exits unsuccessfully or opens no window in time is an error, so scripts

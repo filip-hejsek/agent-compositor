@@ -25,9 +25,9 @@ use crate::{
 use super::protocol::{
     At, Button, ButtonArgs, ClickArgs, ClipboardRequest, ClipboardResult, CloseArgs, CloseResult,
     DecorationsArgs, DecorationsChoice, DecorationsResult, Device, DeviceRequest, Direction,
-    DragArgs, HoldKeyArgs, KeyArgs, MoveArgs, PointerArgs, PointerResult, PreeditArgs, ResizeArgs,
-    ResizeResult, ScrollArgs, ScrollSourceArg, SwipeArgs, TapArgs, TextArgs, TextInputArgs,
-    TextInputResult, TouchArgs, TouchChangeArg,
+    DismissPopupsArgs, DismissPopupsResult, DragArgs, HoldKeyArgs, KeyArgs, MoveArgs, PointerArgs,
+    PointerResult, PreeditArgs, ResizeArgs, ResizeResult, ScrollArgs, ScrollSourceArg, SwipeArgs,
+    TapArgs, TextArgs, TextInputArgs, TextInputResult, TouchArgs, TouchChangeArg,
 };
 
 /// The most text `clipboard get` returns, and how long it waits for the app that
@@ -88,6 +88,27 @@ pub(super) async fn close(driver: &Driver, args: CloseArgs) -> Outcome {
         .run(move |state| state.tessera().window(id).is_none())
         .await?;
     json(CloseResult { closed })
+}
+
+pub(super) async fn dismiss_popups(driver: &Driver, args: DismissPopupsArgs) -> Outcome {
+    let id = WindowId(args.window);
+    let (result, commits) = driver
+        .run(move |state| {
+            let state = state.tessera_mut();
+            (state.dismiss_popups(id), state.commits(id))
+        })
+        .await?;
+    let dismissed = result.map_err(|err| err.to_string())?;
+    if !args.settle.no_wait {
+        driver.settle(id, commits).await?;
+    }
+    let info = driver
+        .run(move |state| state.tessera().window_info(id))
+        .await?;
+    json(DismissPopupsResult {
+        dismissed,
+        has_popups: info.is_some_and(|info| info.has_popups),
+    })
 }
 
 pub(super) async fn resize(driver: &Driver, args: ResizeArgs) -> Outcome {

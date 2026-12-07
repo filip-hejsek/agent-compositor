@@ -43,6 +43,12 @@ pub enum Request {
     ///
     /// Prints the size asked for. The app may pick another size.
     Resize(ResizeArgs),
+    /// Dismiss a window's popups (menus, tooltips), as a click elsewhere would
+    ///
+    /// Sends them popup_done, which asks the app to close them. Prints how many
+    /// were dismissed, and `popups` if the window still has some after settling.
+    /// Tessera ignores popup grabs, so a click in another window leaves menus open.
+    DismissPopups(DismissPopupsArgs),
     /// Give a window keyboard focus
     Focus(FocusArgs),
     /// Click in a window
@@ -235,6 +241,15 @@ pub enum Direction {
 
 #[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct CloseArgs {
+    /// The window ID
+    pub window: u64,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub settle: Settle,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DismissPopupsArgs {
     /// The window ID
     pub window: u64,
     #[command(flatten)]
@@ -823,6 +838,16 @@ pub struct CloseResult {
     pub closed: bool,
 }
 
+/// The result of `dismiss-popups`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DismissPopupsResult {
+    /// How many popups were sent popup_done.
+    pub dismissed: usize,
+    /// Whether the window still has popups: the app kept some open, or didn't
+    /// close them yet (with --no-wait).
+    pub has_popups: bool,
+}
+
 /// The result of `resize`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ResizeResult {
@@ -1123,6 +1148,14 @@ pub fn format_result(request: &Request, result: Value) -> Result<String, serde_j
         Request::Close(_) => {
             let close: CloseResult = serde_json::from_value(result)?;
             if close.closed { "closed" } else { "open" }.to_owned()
+        }
+        Request::DismissPopups(_) => {
+            let result: DismissPopupsResult = serde_json::from_value(result)?;
+            let mut line = format!("dismissed={}", result.dismissed);
+            if result.has_popups {
+                line += " popups";
+            }
+            line
         }
         Request::Resize(_) => {
             let [w, h] = serde_json::from_value::<ResizeResult>(result)?.size;

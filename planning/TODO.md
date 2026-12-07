@@ -47,8 +47,8 @@ input and clipboard commands. Next:
 
 - Popup grabs: `xdg_popup.grab` is ignored. Menus in GTK 3 and Chromium work
   without them (clicking items, arrow keys, Escape, clicking elsewhere in the same
-  window). Without grabs, a click in another window doesn't close a menu.
-- A tool for dismissing a window's popups explicitly (sending `popup_done`).
+  window). Without grabs, a click in another window doesn't close a menu;
+  `tessera dismiss-popups` does.
 - Touch drag and drop: cancelled today, since it needs a touch grab with start
   data; could install Smithay's `TouchDownGrab` for the drag's point only.
 - Touch point shape and orientation (`wl_touch.shape`, `orientation`), which

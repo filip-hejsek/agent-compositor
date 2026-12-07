@@ -209,6 +209,7 @@ async fn execute(request: Request, driver: &Driver, write: &mut OwnedWriteHalf) 
         Request::Events(args) => events(driver, args, write).await,
         Request::Close(args) => input::close(driver, args).await,
         Request::Resize(args) => input::resize(driver, args).await,
+        Request::DismissPopups(args) => input::dismiss_popups(driver, args).await,
         Request::Focus(args) => input::focus(driver, args.window).await,
         Request::Click(args) => input::click(driver, args).await,
         Request::Move(args) => input::pointer_move(driver, args).await,
