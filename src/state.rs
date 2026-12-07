@@ -34,6 +34,7 @@ use smithay::{
         cursor_shape::CursorShapeManagerState,
         input_method::InputMethodManagerState,
         output::OutputManagerState,
+        pointer_gestures::PointerGesturesState,
         presentation::{PresentationState, Refresh},
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::kde::decoration::KdeDecorationState,
@@ -146,6 +147,8 @@ pub struct Tessera {
     /// The mouse buttons that are pressed, in the order they went down.
     pub(crate) pressed_buttons: Vec<crate::MouseButton>,
     pub(crate) touch_points: crate::touch::TouchPoints,
+    /// The touchpad gesture in progress.
+    pub(crate) gesture: Option<crate::ActiveGesture>,
     /// The windows being recorded.
     pub(crate) recorders: HashMap<WindowId, crate::record::Recorder>,
     /// Commits of each window, for waiting until it has redrawn.
@@ -221,6 +224,8 @@ impl Tessera {
         SinglePixelBufferState::new::<Self>(&dh);
         // Clients can name their cursors ("text", "pointer", ...) instead of drawing them
         CursorShapeManagerState::new::<Self>(&dh);
+        // Touchpad gestures: swipes, pinches and holds
+        PointerGesturesState::new::<Self>(&dh);
         // Clients can say which of their windows are modal dialogs
         XdgDialogState::new::<Self>(&dh);
 
@@ -302,6 +307,7 @@ impl Tessera {
             pointer_location: None,
             pressed_buttons: Vec::new(),
             touch_points: Default::default(),
+            gesture: None,
             recorders: HashMap::new(),
             commits: HashMap::new(),
             apps: crate::apps::Apps::new(exit_sender),

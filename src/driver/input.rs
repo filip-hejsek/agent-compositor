@@ -9,12 +9,12 @@ use std::{
 use smithay::{
     backend::input::{Axis, ButtonState, KeyState},
     input::keyboard::Keycode,
-    utils::Point,
+    utils::{Logical, Point},
 };
 
 use super::{Driver, Stopped};
 use crate::{
-    AxisScroll, MouseButton, Scroll, ScrollSource, WindowId,
+    AxisScroll, Gesture, GestureKind, MouseButton, Scroll, ScrollSource, WindowId,
     agent::{Agent, InputError, Position, TouchChange},
 };
 
@@ -23,8 +23,8 @@ use crate::{
 const TEXT_INPUT_WAIT: Duration = Duration::from_millis(500);
 const TEXT_INPUT_POLL: Duration = Duration::from_millis(20);
 
-/// The time between the steps of a drag or swipe, and between the frames of finger
-/// and continuous scrolling.
+/// The time between the steps of a drag or swipe, between the frames of finger and
+/// continuous scrolling, and between the updates of touchpad gestures.
 const STEP_DELAY: Duration = Duration::from_millis(10);
 
 /// The distance of one wheel click, in logical pixels, and in 120ths of a click.
@@ -93,6 +93,13 @@ pub(crate) enum Input {
         to: Position,
         steps: u32,
     },
+    /// A touchpad gesture, begun at a position or where the pointer last was, or
+    /// continued if one of its kind is in progress.
+    Gesture {
+        window: WindowId,
+        at: Option<Position>,
+        style: GestureStyle,
+    },
     /// Types text as key presses.
     Type {
         window: WindowId,
@@ -136,6 +143,7 @@ impl Input {
             | Self::Touch { window, .. }
             | Self::Tap { window, .. }
             | Self::Swipe { window, .. }
+            | Self::Gesture { window, .. }
             | Self::InsertText { window, .. }
             | Self::Preedit { window, .. }
             | Self::Key { window, .. }
@@ -178,6 +186,14 @@ impl Input {
             }
             Self::Touch { changes, .. } => state.check_touch(id, changes),
             Self::Button { at, .. } => check_at(state, at),
+            Self::Gesture { at, style, .. } => {
+                if let Some(active) = state.tessera().gesture()
+                    && active.kind != style.kind
+                {
+                    return Err(InputError::GestureInProgress(active.kind));
+                }
+                check_at(state, at)
+            }
             Self::Type { text, .. } => Ok(crate::check_text(text)?),
             Self::Key { combos, .. } => {
                 for combo in combos {
@@ -286,6 +302,7 @@ impl Driver {
                 to,
                 steps,
             } => run.swipe(window, from, to, steps).await,
+            Input::Gesture { window, at, style } => run.gesture(window, at, style).await,
             Input::Type { window, text } => {
                 run.input(window, move |state| {
                     state.focus_window(window)?;
@@ -492,6 +509,82 @@ impl Run<'_> {
                 state.tessera().commits(id)
             })
             .await?;
+        if result.is_ok() && self.settle {
+            self.driver.settle(id, commits).await?;
+        }
+        Ok(result.map_err(|err| err.to_string()))
+    }
+
+    /// Begins a touchpad gesture, or continues the one in progress if it is of the
+    /// same kind, sends its updates in steps, waits, and ends it if asked to.
+    async fn gesture(
+        &self,
+        id: WindowId,
+        at: Option<Position>,
+        style: GestureStyle,
+    ) -> Result<Outcome, Stopped> {
+        let begun = self
+            .driver
+            .run(move |state| {
+                let active = state.tessera().gesture();
+                if let Some(active) = active {
+                    if active.kind != style.kind {
+                        return Err(InputError::GestureInProgress(active.kind));
+                    }
+                    if style.fingers.is_some_and(|n| n != active.fingers) {
+                        return Err(InputError::GestureFingers {
+                            kind: active.kind,
+                            fingers: active.fingers,
+                        });
+                    }
+                }
+                state.point_at(id, at)?;
+                match active {
+                    Some(active) => Ok(active.scale),
+                    None => {
+                        let gesture = Gesture::Begin {
+                            kind: style.kind,
+                            fingers: style.fingers(),
+                        };
+                        state.pointer_gesture(id, gesture)?;
+                        Ok(1.0)
+                    }
+                }
+            })
+            .await?;
+        let start_scale = match begun {
+            Ok(scale) => scale,
+            Err(err) => return Ok(Err(err.to_string())),
+        };
+        let mut result = Ok(());
+        for update in style.updates(start_scale) {
+            tokio::time::sleep(STEP_DELAY).await;
+            result = self
+                .driver
+                .run(move |state| state.pointer_gesture(id, update))
+                .await?;
+            if result.is_err() {
+                break;
+            }
+        }
+        if result.is_ok() {
+            tokio::time::sleep(style.wait).await;
+        }
+        let commits = self
+            .driver
+            .run(move |state| {
+                // Also after a failed update, in case the gesture is still on; the
+                // first error is the one reported
+                if let Some(cancelled) = style.end {
+                    let ended = state.pointer_gesture(id, Gesture::End { cancelled });
+                    if result.is_ok() {
+                        result = ended;
+                    }
+                }
+                (result, state.tessera().commits(id))
+            })
+            .await?;
+        let (result, commits) = commits;
         if result.is_ok() && self.settle {
             self.driver.settle(id, commits).await?;
         }
@@ -713,6 +806,74 @@ impl ScrollStyle {
     }
 }
 
+/// How to perform a touchpad gesture ([`Input::Gesture`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GestureStyle {
+    pub(crate) kind: GestureKind,
+    /// How many fingers: by default 3 for a swipe (fewer scroll) and 2 otherwise.
+    /// A gesture that goes on must have as many as it began with.
+    pub(crate) fingers: Option<u32>,
+    /// How far the fingers' center moves, in logical pixels (swipes and pinches).
+    pub(crate) delta: Point<f64, Logical>,
+    /// The factor a pinch scales by, from where this command starts.
+    pub(crate) scale: f64,
+    /// How far a pinch turns, in degrees clockwise.
+    pub(crate) rotation: f64,
+    /// Updates, 10 ms apart. A swipe or pinch that doesn't move sends none, nor does
+    /// a hold.
+    pub(crate) steps: u32,
+    /// How long to wait after the updates, before the end.
+    pub(crate) wait: Duration,
+    /// Whether to end the gesture, and whether as cancelled.
+    pub(crate) end: Option<bool>,
+}
+
+impl GestureStyle {
+    /// A gesture that doesn't move, with the default fingers, 10 steps, no wait,
+    /// and lifting at the end.
+    pub(crate) fn new(kind: GestureKind) -> Self {
+        Self {
+            kind,
+            fingers: None,
+            delta: Point::default(),
+            scale: 1.0,
+            rotation: 0.0,
+            steps: 10,
+            wait: Duration::ZERO,
+            end: Some(false),
+        }
+    }
+
+    fn fingers(&self) -> u32 {
+        self.fingers.unwrap_or(match self.kind {
+            GestureKind::Swipe => 3,
+            GestureKind::Pinch | GestureKind::Hold => 2,
+        })
+    }
+
+    /// The updates, for a pinch from scale `start`.
+    fn updates(&self, start: f64) -> Vec<Gesture> {
+        let moves = self.delta != Point::default();
+        let steps = self.steps.max(1);
+        let total = f64::from(steps);
+        let delta = Point::from((self.delta.x / total, self.delta.y / total));
+        match self.kind {
+            GestureKind::Swipe if moves => {
+                (0..steps).map(|_| Gesture::SwipeUpdate { delta }).collect()
+            }
+            GestureKind::Pinch if moves || self.scale != 1.0 || self.rotation != 0.0 => (1..=steps)
+                .map(|step| Gesture::PinchUpdate {
+                    delta,
+                    // The fingers' distance changes evenly
+                    scale: start * (1.0 + (self.scale - 1.0) * f64::from(step) / total),
+                    rotation: self.rotation / total,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The modifier keys to hold for an action.
 fn parse_modifiers(state: &mut Agent, text: &Option<String>) -> Result<Vec<Keycode>, InputError> {
     state.parse_keys(text.as_deref().unwrap_or_default())
@@ -754,6 +915,63 @@ mod tests {
                 (v.distance, v.v120, v.stop)
             })
             .collect()
+    }
+
+    #[test]
+    fn gesture_updates() {
+        let pinch = GestureStyle {
+            delta: Point::from((4.0, -2.0)),
+            scale: 2.0,
+            rotation: 90.0,
+            steps: 2,
+            ..GestureStyle::new(GestureKind::Pinch)
+        };
+        assert_eq!(pinch.fingers(), 2);
+        assert_eq!(
+            pinch.updates(1.5),
+            [
+                Gesture::PinchUpdate {
+                    delta: Point::from((2.0, -1.0)),
+                    scale: 2.25,
+                    rotation: 45.0
+                },
+                Gesture::PinchUpdate {
+                    delta: Point::from((2.0, -1.0)),
+                    scale: 3.0,
+                    rotation: 45.0
+                },
+            ]
+        );
+        // Turning alone is an update too
+        let turn = GestureStyle {
+            delta: Point::default(),
+            scale: 1.0,
+            steps: 1,
+            ..pinch
+        };
+        assert_eq!(turn.updates(1.0).len(), 1);
+        let swipe = GestureStyle {
+            kind: GestureKind::Swipe,
+            ..pinch
+        };
+        assert_eq!(swipe.fingers(), 3);
+        assert_eq!(
+            swipe.updates(1.0),
+            [Gesture::SwipeUpdate {
+                delta: Point::from((2.0, -1.0))
+            }; 2]
+        );
+        // Without moving, or holding, nothing
+        let still = GestureStyle {
+            delta: Point::default(),
+            ..swipe
+        };
+        assert_eq!(still.updates(1.0), []);
+        let hold = GestureStyle {
+            kind: GestureKind::Hold,
+            ..pinch
+        };
+        assert_eq!(hold.updates(1.0), []);
     }
 
     #[test]

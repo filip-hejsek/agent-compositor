@@ -1,9 +1,11 @@
-//! Input devices: plugging them in and out, touch points, and the kinds of scrolling.
+//! Input devices: plugging them in and out, touch points, the kinds of scrolling, and
+//! touchpad gestures.
 
 mod common;
 
 use agent_compositor::{
-    AxisScroll, Config, InputDevice, InputError, MouseButton, Scroll, ScrollSource, TouchEvent,
+    ActiveGesture, AxisScroll, Config, Gesture, GestureKind, InputDevice, InputError, MouseButton,
+    Scroll, ScrollSource, TouchEvent,
     agent::{self, ImageLimits, Position, TouchChange},
 };
 use common::{Harness, Received, TestClient, TestWindow};
@@ -17,6 +19,10 @@ use wayland_client::{
         wl_seat::{self, Capability},
         wl_touch,
     },
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_hold_v1, zwp_pointer_gesture_pinch_v1, zwp_pointer_gesture_swipe_v1,
+    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
 };
 
 /// Gives a window a 100×100 buffer, so that input can find its surface.
@@ -532,4 +538,229 @@ fn scroll_sources() {
             "frame"
         ]
     );
+}
+
+/// A client's touchpad gesture objects, for its pointer.
+fn gestures(client: &mut TestClient, pointer: &wl_pointer::WlPointer) {
+    let manager: ZwpPointerGesturesV1 = client.bind(3..=3);
+    manager.get_swipe_gesture(pointer, &client.qh, ());
+    manager.get_pinch_gesture(pointer, &client.qh, ());
+    manager.get_hold_gesture(pointer, &client.qh, ());
+}
+
+/// The gesture events the client got since the last call.
+fn gesture_events(client: &mut TestClient) -> Vec<String> {
+    use zwp_pointer_gesture_hold_v1::Event as Hold;
+    use zwp_pointer_gesture_pinch_v1::Event as Pinch;
+    use zwp_pointer_gesture_swipe_v1::Event as Swipe;
+    (client.take_received().into_iter())
+        .filter_map(|received| {
+            Some(match received {
+                Received::GestureSwipe(_, Swipe::Begin { fingers, .. }) => {
+                    format!("swipe begin {fingers}")
+                }
+                Received::GestureSwipe(_, Swipe::Update { dx, dy, .. }) => {
+                    format!("swipe {dx},{dy}")
+                }
+                Received::GestureSwipe(_, Swipe::End { cancelled, .. }) => {
+                    format!("swipe end {cancelled}")
+                }
+                Received::GesturePinch(_, Pinch::Begin { fingers, .. }) => {
+                    format!("pinch begin {fingers}")
+                }
+                Received::GesturePinch(
+                    _,
+                    Pinch::Update {
+                        dx,
+                        dy,
+                        scale,
+                        rotation,
+                        ..
+                    },
+                ) => format!("pinch {dx},{dy} scale {scale} turn {rotation}"),
+                Received::GesturePinch(_, Pinch::End { cancelled, .. }) => {
+                    format!("pinch end {cancelled}")
+                }
+                Received::GestureHold(_, Hold::Begin { fingers, .. }) => {
+                    format!("hold begin {fingers}")
+                }
+                Received::GestureHold(_, Hold::End { cancelled, .. }) => {
+                    format!("hold end {cancelled}")
+                }
+                _ => return None,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn touchpad_gestures() {
+    let mut harness = Harness::new();
+    let mut client = harness.connect();
+    let seat = client.seat();
+    let pointer = seat.get_pointer(&client.qh, ());
+    gestures(&mut client, &pointer);
+    let a = harness.create_window(&mut client);
+    let b = harness.create_window(&mut client);
+    draw(&mut client, &a);
+    draw(&mut client, &b);
+    harness.roundtrip(&mut client);
+    let tessera = &mut harness.state;
+    tessera.pointer_move(a.id, (10.0, 10.0).into()).unwrap();
+
+    // A swipe, a pinch that is cancelled, and a hold
+    let events = [
+        Gesture::Begin {
+            kind: GestureKind::Swipe,
+            fingers: 3,
+        },
+        Gesture::SwipeUpdate {
+            delta: (5.0, -2.5).into(),
+        },
+        Gesture::End { cancelled: false },
+        Gesture::Begin {
+            kind: GestureKind::Pinch,
+            fingers: 2,
+        },
+        Gesture::PinchUpdate {
+            delta: (1.0, 0.0).into(),
+            scale: 1.5,
+            rotation: -10.0,
+        },
+    ];
+    for event in events {
+        tessera.pointer_gesture(event).unwrap();
+    }
+    let pinch = ActiveGesture {
+        kind: GestureKind::Pinch,
+        fingers: 2,
+        scale: 1.5,
+    };
+    assert_eq!(tessera.gesture(), Some(pinch));
+    // One gesture at a time, and updates of its kind
+    assert_eq!(
+        tessera.pointer_gesture(Gesture::Begin {
+            kind: GestureKind::Hold,
+            fingers: 2
+        }),
+        Err(InputError::GestureInProgress(GestureKind::Pinch))
+    );
+    assert_eq!(
+        tessera.pointer_gesture(Gesture::SwipeUpdate {
+            delta: (1.0, 1.0).into()
+        }),
+        Err(InputError::GestureInProgress(GestureKind::Pinch))
+    );
+    tessera
+        .pointer_gesture(Gesture::End { cancelled: true })
+        .unwrap();
+    assert_eq!(tessera.gesture(), None);
+    assert_eq!(
+        tessera.pointer_gesture(Gesture::End { cancelled: false }),
+        Err(InputError::NoGesture)
+    );
+    let hold = Gesture::Begin {
+        kind: GestureKind::Hold,
+        fingers: 1,
+    };
+    tessera.pointer_gesture(hold).unwrap();
+    tessera
+        .pointer_gesture(Gesture::End { cancelled: false })
+        .unwrap();
+    harness.roundtrip(&mut client);
+    assert_eq!(
+        gesture_events(&mut client),
+        [
+            "swipe begin 3",
+            "swipe 5,-2.5",
+            "swipe end 0",
+            "pinch begin 2",
+            "pinch 1,0 scale 1.5 turn -10",
+            "pinch end 1",
+            "hold begin 1",
+            "hold end 0",
+        ]
+    );
+
+    // Leaving the surface cancels a gesture
+    let tessera = &mut harness.state;
+    tessera.pointer_gesture(hold).unwrap();
+    tessera.pointer_move(a.id, (20.0, 20.0).into()).unwrap();
+    assert!(tessera.gesture().is_some(), "still on the same surface");
+    tessera.pointer_move(b.id, (20.0, 20.0).into()).unwrap();
+    assert_eq!(tessera.gesture(), None);
+    // So does unplugging the pointer
+    tessera.pointer_gesture(hold).unwrap();
+    tessera.remove_device(InputDevice::Pointer);
+    assert_eq!(tessera.gesture(), None);
+    assert_eq!(
+        tessera.pointer_gesture(hold),
+        Err(InputError::NoDevice(InputDevice::Pointer))
+    );
+    harness.roundtrip(&mut client);
+    assert_eq!(
+        gesture_events(&mut client),
+        ["hold begin 1", "hold end 1", "hold begin 1", "hold end 1"]
+    );
+}
+
+#[test]
+fn agent_gestures_keep_the_pointer() {
+    let mut harness = common::Harness::agent(Config::default(), ImageLimits::default());
+    let mut client = harness.connect();
+    let seat = client.seat();
+    let pointer = seat.get_pointer(&client.qh, ());
+    gestures(&mut client, &pointer);
+    let a = harness.create_window(&mut client);
+    let b = harness.create_window(&mut client);
+    draw(&mut client, &a);
+    draw(&mut client, &b);
+    harness.roundtrip(&mut client);
+
+    let at = |x: f64, y: f64| Position::Logical((x, y).into());
+    let swipe = Gesture::Begin {
+        kind: GestureKind::Swipe,
+        fingers: 3,
+    };
+    let agent = &mut harness.state;
+    // The pointer must be in the window first
+    assert_eq!(
+        agent.pointer_gesture(a.id, swipe),
+        Err(agent::InputError::NoPointer)
+    );
+    agent.point_at(a.id, Some(at(10.0, 10.0))).unwrap();
+    agent.pointer_gesture(a.id, swipe).unwrap();
+    // It can't leave while the gesture goes on, nor can the gesture go elsewhere
+    assert_eq!(
+        agent.pointer_move(b.id, at(10.0, 10.0)),
+        Err(agent::InputError::GestureHeld(a.id))
+    );
+    assert_eq!(
+        agent.pointer_gesture(b.id, Gesture::End { cancelled: false }),
+        Err(agent::InputError::GestureHeld(a.id))
+    );
+    // Moving within the window is fine; this one stays on its surface
+    agent.pointer_move(a.id, at(30.0, 30.0)).unwrap();
+    agent
+        .pointer_gesture(a.id, Gesture::End { cancelled: false })
+        .unwrap();
+    agent.pointer_move(b.id, at(10.0, 10.0)).unwrap();
+    assert_eq!(
+        agent.pointer_gesture(b.id, Gesture::End { cancelled: false }),
+        Err(agent::InputError::NoGesture)
+    );
+    harness.roundtrip(&mut client);
+    assert_eq!(
+        gesture_events(&mut client),
+        ["swipe begin 3", "swipe end 0"]
+    );
+
+    // Closing the window ends its gesture
+    harness.state.pointer_gesture(b.id, swipe).unwrap();
+    b.toplevel.destroy();
+    b.xdg_surface.destroy();
+    b.surface.destroy();
+    harness.roundtrip(&mut client);
+    assert_eq!(harness.tessera().gesture(), None);
+    harness.state.pointer_move(a.id, at(10.0, 10.0)).unwrap();
 }

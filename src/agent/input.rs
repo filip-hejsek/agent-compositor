@@ -8,7 +8,8 @@
 //!
 //! While a mouse button is pressed, the pointer stays in its window: Smithay's implicit
 //! grab keeps sending motion to the surface where the button went down, in the
-//! coordinate space of that window. While keys are held with [`Agent::hold_keys`],
+//! coordinate space of that window; so does a touchpad gesture in progress, which
+//! Smithay cancels when the pointer leaves its surface. While keys are held with [`Agent::hold_keys`],
 //! the keyboard focus stays in its window, so the releases go where the presses went.
 //! Pressing a pressed button and releasing a released one are errors too.
 
@@ -21,7 +22,7 @@ use smithay::{
 };
 
 use super::{Agent, ScreenshotId};
-use crate::{InputDevice, MouseButton, WindowId};
+use crate::{Gesture, GestureKind, InputDevice, MouseButton, WindowId};
 
 /// A position in a window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,6 +89,18 @@ pub enum InputError {
     ButtonPressed(MouseButton),
     /// The button isn't pressed, so it can't be released.
     ButtonNotPressed(MouseButton),
+    /// No touchpad gesture is in progress.
+    NoGesture,
+    /// A touchpad gesture of this kind is in progress.
+    GestureInProgress(GestureKind),
+    /// The pointer can't leave this window while a touchpad gesture is in progress
+    /// in it.
+    GestureHeld(WindowId),
+    /// The gesture in progress has another number of fingers.
+    GestureFingers {
+        kind: GestureKind,
+        fingers: u32,
+    },
 }
 
 impl fmt::Display for InputError {
@@ -154,6 +167,15 @@ impl fmt::Display for InputError {
             Self::ButtonNotPressed(button) => {
                 write!(f, "the {} button isn't pressed", button.name())
             }
+            Self::NoGesture => write!(f, "no touchpad gesture is in progress"),
+            Self::GestureInProgress(kind) => write!(f, "a {kind} gesture is in progress"),
+            Self::GestureHeld(id) => write!(
+                f,
+                "a touchpad gesture is in progress in window {id}; end it there first"
+            ),
+            Self::GestureFingers { kind, fingers } => {
+                write!(f, "the {kind} gesture in progress has {fingers} fingers")
+            }
         }
     }
 }
@@ -168,6 +190,8 @@ impl From<crate::InputError> for InputError {
             crate::InputError::NoTouchPoint(id) => Self::NoTouchPoint(id),
             crate::InputError::ControlCharacter(c) => Self::ControlCharacter(c),
             crate::InputError::NoTextInput => Self::NoTextInput,
+            crate::InputError::NoGesture => Self::NoGesture,
+            crate::InputError::GestureInProgress(kind) => Self::GestureInProgress(kind),
         }
     }
 }
@@ -206,12 +230,19 @@ pub(super) struct SeatInput {
 }
 
 impl SeatInput {
-    /// Whether the pointer can move to a window, with these buttons pressed.
-    fn check_pointer(&self, id: WindowId, pressed: &[MouseButton]) -> Result<(), InputError> {
+    /// Whether the pointer can move to a window, with these buttons pressed and
+    /// maybe a touchpad gesture in progress.
+    fn check_pointer(
+        &self,
+        id: WindowId,
+        pressed: &[MouseButton],
+        gesture: bool,
+    ) -> Result<(), InputError> {
         match self.pointer_window {
             Some(window) if window != id && !pressed.is_empty() => {
                 Err(InputError::ButtonHeld(window))
             }
+            Some(window) if window != id && gesture => Err(InputError::GestureHeld(window)),
             _ => Ok(()),
         }
     }
@@ -281,7 +312,7 @@ impl Agent {
     }
 
     /// Releases the mouse buttons pressed in the pointer's window if it was destroyed,
-    /// so the pointer can move on.
+    /// so the pointer can move on. (The core forgets a gesture there by itself.)
     fn release_buttons_of_closed_window(&mut self) {
         let Some(id) = self.seat.pointer_window else {
             return;
@@ -367,8 +398,7 @@ impl Agent {
     pub fn pointer_move(&mut self, id: WindowId, position: Position) -> Result<(), InputError> {
         self.check_window(id)?;
         self.release_buttons_of_closed_window();
-        self.seat
-            .check_pointer(id, self.tessera.pressed_buttons())?;
+        self.check_pointer(id)?;
         let position = self.logical_position(id, position)?;
         self.move_pointer(id, position)
     }
@@ -470,8 +500,7 @@ impl Agent {
     pub fn pointer_reenter(&mut self, id: WindowId) -> Result<(), InputError> {
         self.check_window(id)?;
         self.release_buttons_of_closed_window();
-        self.seat
-            .check_pointer(id, self.tessera.pressed_buttons())?;
+        self.check_pointer(id)?;
         let position = self
             .windows
             .get(&id)
@@ -479,6 +508,32 @@ impl Agent {
             .ok_or(InputError::NoPointer)?;
         // Also picks the surface under the pointer again, in case it changed
         self.move_pointer(id, position)
+    }
+
+    /// Whether the pointer can move to a window: not while a mouse button is pressed
+    /// or a touchpad gesture is in progress in another.
+    fn check_pointer(&self, id: WindowId) -> Result<(), InputError> {
+        let gesture = self.tessera.gesture().is_some();
+        (self.seat).check_pointer(id, self.tessera.pressed_buttons(), gesture)
+    }
+
+    /// Sends an event of a touchpad gesture ([`Tessera::pointer_gesture`]) where the
+    /// pointer is in a window, which must be the pointer's window: put it there first
+    /// with [`Agent::point_at`]. While the gesture is in progress, the pointer can't
+    /// leave the window.
+    ///
+    /// [`Tessera::pointer_gesture`]: crate::Tessera::pointer_gesture
+    pub fn pointer_gesture(&mut self, id: WindowId, gesture: Gesture) -> Result<(), InputError> {
+        self.check_window(id)?;
+        self.tessera.require_device(InputDevice::Pointer)?;
+        match self.seat.pointer_window {
+            Some(window) if window == id => {}
+            Some(window) if self.tessera.gesture().is_some() => {
+                return Err(InputError::GestureHeld(window));
+            }
+            _ => return Err(InputError::NoPointer),
+        }
+        Ok(self.tessera.pointer_gesture(gesture)?)
     }
 
     /// `position` is relative to the top-left corner of the window geometry.
@@ -658,12 +713,18 @@ mod tests {
             pointer_window: Some(a),
             ..Default::default()
         };
-        assert_eq!(seat.check_pointer(b, &[]), Ok(()));
+        assert_eq!(seat.check_pointer(b, &[], false), Ok(()));
         let pressed = [MouseButton::Left];
-        assert_eq!(seat.check_pointer(a, &pressed), Ok(()));
+        assert_eq!(seat.check_pointer(a, &pressed, false), Ok(()));
         assert_eq!(
-            seat.check_pointer(b, &pressed),
+            seat.check_pointer(b, &pressed, false),
             Err(InputError::ButtonHeld(a))
+        );
+        // So does a touchpad gesture
+        assert_eq!(seat.check_pointer(a, &[], true), Ok(()));
+        assert_eq!(
+            seat.check_pointer(b, &[], true),
+            Err(InputError::GestureHeld(a))
         );
     }
 

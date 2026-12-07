@@ -243,8 +243,18 @@ fn cli() {
             .fails(&["scroll", "1", "down", "--pixels", "50"])
             .contains("finger")
     );
+    // Touchpad gestures need a window too; bad arguments fail before that
+    let error = server.fails(&["gesture", "pinch", "1", "--scale", "2"]);
+    assert!(error.contains("no window with ID 1"), "{error}");
+    let error = server.fails(&["gesture", "pinch", "1", "--scale", "0"]);
+    assert!(error.contains("--scale"), "{error}");
+    let error = server.fails(&["gesture", "swipe", "1", "--fingers", "0"]);
+    assert!(error.contains("--fingers"), "{error}");
     for args in [
-        &["touch", "1", "down:1"][..],
+        &["gesture", "hold", "1", "--cancel", "--no-end"][..],
+        &["gesture", "swipe", "1", "--by", "1"],
+        &["gesture", "rotate", "1"],
+        &["touch", "1", "down:1"],
         &["touch", "1"],
         &["preedit", "1", "ab", "--cursor", "1", "--no-cursor"],
         &["scroll", "1", "down", "--source", "sideways"],

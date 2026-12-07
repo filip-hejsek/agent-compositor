@@ -58,6 +58,12 @@ use wayland_protocols::{
         wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
         wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
     },
+    wp::pointer_gestures::zv1::client::{
+        zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1,
+        zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+        zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1,
+        zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+    },
     wp::presentation_time::client::{
         wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
     },
@@ -488,6 +494,9 @@ record_events! {
     Pointer(WlPointer);
     Keyboard(WlKeyboard);
     Touch(WlTouch);
+    GestureSwipe(ZwpPointerGestureSwipeV1);
+    GesturePinch(ZwpPointerGesturePinchV1);
+    GestureHold(ZwpPointerGestureHoldV1);
     DataDevice(WlDataDevice) [wl_data_device::EVT_DATA_OFFER_OPCODE => WlDataOffer];
     DataOffer(WlDataOffer);
     DataSource(WlDataSource);
@@ -529,6 +538,7 @@ delegate_noop!(ClientState: ZxdgImporterV2);
 delegate_noop!(ClientState: XdgWmDialogV1);
 delegate_noop!(ClientState: XdgDialogV1);
 delegate_noop!(ClientState: WpCursorShapeManagerV1);
+delegate_noop!(ClientState: ZwpPointerGesturesV1);
 delegate_noop!(ClientState: WpCursorShapeDeviceV1);
 delegate_noop!(ClientState: ZxdgDecorationManagerV1);
 delegate_noop!(ClientState: WpViewporter);

@@ -879,6 +879,41 @@ def test_cli():
         time.sleep(0.5)
         check("a stop after a pause doesn't fling", scrolls() == [])
 
+        # Touchpad gestures, which GTK 3 reports, but for holds
+        def gestures():
+            prefixes = ("APP swipe", "APP pinch")
+            return [line for line in app_lines() if line.startswith(prefixes)]
+
+        gestures()
+        tessera(
+            "gesture", "swipe", w, "--at", "200,200", "--by", "30,-10", "--steps", "2"
+        )
+        check(
+            "gesture swipe",
+            gestures()
+            == [
+                "APP swipe begin fingers=3 by 0.0,0.0",
+                "APP swipe update fingers=3 by 15.0,-5.0",
+                "APP swipe update fingers=3 by 15.0,-5.0",
+                "APP swipe end fingers=3 by 0.0,0.0",
+            ],
+        )
+        pinch = ["--steps", "2", "--scale", "0.5", "--rotate", "-30", "--no-end"]
+        tessera("gesture", "pinch", w, *pinch)
+        r = tessera("gesture", "swipe", w)
+        check("one gesture at a time", "pinch gesture is in progress" in r.stderr)
+        tessera("gesture", "pinch", w, "--steps", "1", "--scale", "2", "--cancel")
+        lines = gestures()
+        check(
+            "gesture pinch goes on and is cancelled",
+            [line.split(" scale=")[-1] for line in lines]
+            == ["1.00 turn=0.0", "0.75 turn=-15.0", "0.50 turn=-15.0"]
+            + ["1.00 turn=0.0", "1.00 turn=0.0"]
+            and lines[-1].startswith("APP pinch cancel "),
+        )
+        r = tessera("gesture", "hold", w, "--seconds", "0.1")
+        check("gesture hold", r.returncode == 0 and gestures() == [])
+
         # Touch and text input
         r = tessera("device", "list")
         check("device list", r.stdout.split() == ["pointer", "keyboard"])

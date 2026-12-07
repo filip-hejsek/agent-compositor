@@ -328,6 +328,7 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+    use crate::control::protocol::GestureRequest;
 
     fn instance(pid: u32, parent: u32) -> Instance {
         Instance {
@@ -373,6 +374,27 @@ mod tests {
             ("app", &["--flag".to_owned()][..])
         );
         assert!(Cli::try_parse_from(["tessera", "wait", "idle", "3", "--timeout", "2"]).is_ok());
+        // Negative distances and angles
+        let cli = Cli::try_parse_from([
+            "tessera", "gesture", "pinch", "3", "--by", "-10,5", "--rotate", "-45", "--no-end",
+        ])
+        .unwrap();
+        let Command::Request(Request::Gesture(GestureRequest::Pinch(args))) = cli.command else {
+            panic!("not pinch");
+        };
+        assert_eq!(
+            (args.by, args.rotate, args.scale),
+            (Some([-10.0, 5.0]), -45.0, 1.0)
+        );
+        assert!(args.gesture.no_end);
+        let json = serde_json::to_value(Request::Gesture(GestureRequest::Pinch(args))).unwrap();
+        assert_eq!(json["args"]["gesture"], "pinch");
+        assert_eq!(json["args"]["window"], 3);
+        // Ending cancelled and not ending are exclusive
+        assert!(
+            Cli::try_parse_from(["tessera", "gesture", "hold", "3", "--cancel", "--no-end"])
+                .is_err()
+        );
         Cli::command().debug_assert();
     }
 }

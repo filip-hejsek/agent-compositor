@@ -22,7 +22,7 @@ use smithay::{
     utils::{Logical, Point},
 };
 
-use crate::{InputError, Tessera};
+use crate::{Gesture, InputError, Tessera};
 
 /// A kind of input device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,13 +98,16 @@ impl Tessera {
 
     /// Unplugs a device, if the seat has one of this kind. As when a real device is
     /// unplugged (libinput does this), what is held on it is let go first: pressed
-    /// buttons and keys are released and touch points lifted. Then clients see the
-    /// seat lose the capability.
+    /// buttons and keys are released, a touchpad gesture cancelled and touch points
+    /// lifted. Then clients see the seat lose the capability.
     pub fn remove_device(&mut self, device: InputDevice) {
         match device {
             InputDevice::Pointer => {
                 if self.seat.get_pointer().is_none() {
                     return;
+                }
+                if self.gesture.is_some() {
+                    let _ = self.pointer_gesture(Gesture::End { cancelled: true });
                 }
                 for button in self.pressed_buttons.clone() {
                     let _ = self.pointer_button(button, ButtonState::Released);

@@ -33,7 +33,7 @@ use crate::{
 
 mod input;
 
-pub(crate) use input::{Input, Outcome, ScrollStyle};
+pub(crate) use input::{GestureStyle, Input, Outcome, ScrollStyle};
 
 /// After an input action, tools wait for the window to settle: until it has redrawn
 /// and then been idle for `SETTLE_IDLE`, or it hasn't redrawn within

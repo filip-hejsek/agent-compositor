@@ -1,6 +1,7 @@
 // A GTK 3 window for testing input: a menu bar (whose Dialog item opens a dialog),
 // a text entry, a button and a scrolled list. It prints what it receives to stdout
-// as "APP ..." lines, which end up in the compositor's stderr.
+// as "APP ..." lines, which end up in the compositor's stderr, including touchpad
+// gestures.
 //
 // Build: cc -o gtk-test-app gtk-test-app.c $(pkg-config --cflags --libs gtk+-3.0)
 
@@ -58,6 +59,34 @@ static gboolean on_button_press(GtkWidget *widget, GdkEventButton *event, gpoint
     return FALSE;
 }
 
+static const char *phase_name(GdkTouchpadGesturePhase phase) {
+    switch (phase) {
+    case GDK_TOUCHPAD_GESTURE_PHASE_BEGIN:
+        return "begin";
+    case GDK_TOUCHPAD_GESTURE_PHASE_UPDATE:
+        return "update";
+    case GDK_TOUCHPAD_GESTURE_PHASE_END:
+        return "end";
+    default:
+        return "cancel";
+    }
+}
+
+// Touchpad gestures (GTK 3 has swipes and pinches, but no holds)
+static gboolean on_event(GtkWidget *widget, GdkEvent *event, gpointer data) {
+    if (event->type == GDK_TOUCHPAD_SWIPE) {
+        GdkEventTouchpadSwipe *swipe = &event->touchpad_swipe;
+        report("swipe %s fingers=%d by %.1f,%.1f", phase_name(swipe->phase), swipe->n_fingers,
+               swipe->dx, swipe->dy);
+    } else if (event->type == GDK_TOUCHPAD_PINCH) {
+        GdkEventTouchpadPinch *pinch = &event->touchpad_pinch;
+        report("pinch %s fingers=%d by %.1f,%.1f scale=%.2f turn=%.1f", phase_name(pinch->phase),
+               pinch->n_fingers, pinch->dx, pinch->dy, pinch->scale,
+               pinch->angle_delta * 180 / G_PI);
+    }
+    return FALSE;
+}
+
 static void on_scrolled(GtkAdjustment *adjustment, gpointer data) {
     report("scroll %.0f", gtk_adjustment_get_value(adjustment));
 }
@@ -76,6 +105,8 @@ int main(int argc, char **argv) {
     g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
     g_signal_connect(window, "key-press-event", G_CALLBACK(on_key_press), NULL);
     g_signal_connect(window, "button-press-event", G_CALLBACK(on_button_press), NULL);
+    gtk_widget_add_events(window, GDK_TOUCHPAD_GESTURE_MASK);
+    g_signal_connect(window, "event", G_CALLBACK(on_event), NULL);
 
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
 

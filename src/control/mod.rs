@@ -230,6 +230,7 @@ async fn execute(request: Request, driver: &Driver, write: &mut OwnedWriteHalf) 
         Request::Tap(args) => input::tap(driver, args).await,
         Request::Swipe(args) => input::swipe(driver, args).await,
         Request::TouchCancel => input::touch_cancel(driver).await,
+        Request::Gesture(request) => input::gesture(driver, request).await,
         Request::Device(request) => input::device(driver, request).await,
         Request::Preedit(args) => input::preedit(driver, args).await,
         Request::TextInput(args) => input::text_input(driver, args).await,

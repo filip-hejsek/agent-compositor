@@ -17,17 +17,18 @@ use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text
 
 use super::{Failure, Outcome, json, seconds};
 use crate::{
-    DecorationMode, InputDevice, MouseButton, ScrollSource, Selection, WindowId,
+    DecorationMode, GestureKind, InputDevice, MouseButton, ScrollSource, Selection, WindowId,
     agent::{InputError, Position, ScreenshotId, TouchChange},
-    driver::{Driver, Input, ScrollStyle},
+    driver::{Driver, GestureStyle, Input, ScrollStyle},
 };
 
 use super::protocol::{
     At, Button, ButtonArgs, ClickArgs, ClipboardRequest, ClipboardResult, CloseArgs, CloseResult,
     DecorationsArgs, DecorationsChoice, DecorationsResult, Device, DeviceRequest, Direction,
-    DismissPopupsArgs, DismissPopupsResult, DragArgs, HoldKeyArgs, KeyArgs, MoveArgs, PointerArgs,
-    PointerResult, PreeditArgs, ResizeArgs, ResizeResult, ScrollArgs, ScrollSourceArg, SwipeArgs,
-    TapArgs, TextArgs, TextInputArgs, TextInputResult, TouchArgs, TouchChangeArg,
+    DismissPopupsArgs, DismissPopupsResult, DragArgs, GestureArgs, GestureRequest, HoldKeyArgs,
+    KeyArgs, MoveArgs, PointerArgs, PointerResult, PreeditArgs, ResizeArgs, ResizeResult,
+    ScrollArgs, ScrollSourceArg, SwipeArgs, TapArgs, TextArgs, TextInputArgs, TextInputResult,
+    TouchArgs, TouchChangeArg,
 };
 
 /// The most text `clipboard get` returns, and how long it waits for the app that
@@ -285,6 +286,72 @@ pub(super) async fn touch_cancel(driver: &Driver) -> Outcome {
         .await?
         .map_err(|err| InputError::from(err).to_string())?;
     Ok(Value::Null)
+}
+
+/// The most fingers a gesture takes.
+const MAX_FINGERS: u32 = 10;
+
+pub(super) async fn gesture(driver: &Driver, request: GestureRequest) -> Outcome {
+    let point = |by: Option<[f64; 2]>| {
+        let [x, y] = by.unwrap_or_default();
+        Point::<f64, Logical>::from((x, y))
+    };
+    let (args, style) = match request {
+        GestureRequest::Swipe(args) => {
+            let style = GestureStyle {
+                delta: point(args.by),
+                steps: repeat("--steps", args.steps)?,
+                ..GestureStyle::new(GestureKind::Swipe)
+            };
+            (args.gesture, style)
+        }
+        GestureRequest::Pinch(args) => {
+            if !(args.scale.is_finite() && args.scale > 0.0) {
+                return Err("--scale must be more than 0".into());
+            }
+            if !args.rotate.is_finite() {
+                return Err("--rotate must be a number of degrees".into());
+            }
+            let style = GestureStyle {
+                delta: point(args.by),
+                scale: args.scale,
+                rotation: args.rotate,
+                steps: repeat("--steps", args.steps)?,
+                ..GestureStyle::new(GestureKind::Pinch)
+            };
+            (args.gesture, style)
+        }
+        GestureRequest::Hold(args) => {
+            let style = GestureStyle {
+                wait: seconds(args.seconds)?,
+                ..GestureStyle::new(GestureKind::Hold)
+            };
+            (args.gesture, style)
+        }
+    };
+    let GestureArgs {
+        window,
+        at: position,
+        fingers,
+        no_end,
+        cancel,
+        settle,
+    } = args;
+    if let Some(fingers) = fingers
+        && !(1..=MAX_FINGERS).contains(&fingers)
+    {
+        return Err(format!("--fingers must be from 1 to {MAX_FINGERS}").into());
+    }
+    let input = Input::Gesture {
+        window: WindowId(window),
+        at: at(position),
+        style: GestureStyle {
+            fingers,
+            end: (!no_end).then_some(cancel),
+            ..style
+        },
+    };
+    perform(driver, input, settle.no_wait).await
 }
 
 pub(super) async fn device(driver: &Driver, request: DeviceRequest) -> Outcome {

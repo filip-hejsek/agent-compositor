@@ -15,8 +15,6 @@ grows with features for testing GUI apps, each with in-process tests (`tests/`, 
 `Harness::agent` for the agent layer), moving agent behaviour it collides with into
 the agent layer. Next candidates:
 
-- Touchpad gestures (`zwp_pointer_gestures_v1`: swipe, pinch, hold), which Smithay
-  supports; GTK uses pinch for zooming.
 - Open question: whether the one-seat decision changes for the core, now that
   devices are explicit; toolkit multi-seat support is uneven.
 - Open question: one crate with modules, or a workspace (`tessera` +

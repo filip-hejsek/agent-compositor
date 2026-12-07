@@ -54,6 +54,7 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   `set_decoration_mode()`, `decoration_mode()`, `server_side_decorations()`, and
   the input methods
   (`focus_window()`, `pointer_move()`, `pointer_button()`, `pointer_axis()`,
+  `pointer_gesture()`, `gesture()`,
   `touch()`, `key()`, `type_text()`, `find_key()`, ...), and `set_app_env()`
   for drivers' variables in apps' environment. Drivers (the MCP server and
   control socket, the tests) are built only on that API.
@@ -296,6 +297,19 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   high-resolution wheel (v120 adding up to 120), or finger and continuous scrolling
   as a distance (15 pixels a click by default) in frames 10 ms apart in real time,
   then a stop frame; a stop sent alone after a pause doesn't fling.
+- Touchpad gestures (`zwp_pointer_gestures_v1`, version 3: swipe, pinch, hold) come
+  from the pointer, so need no device of their own, and go to the surface under it
+  (`Tessera::pointer_gesture`, one event per call: begin with a finger count, swipe
+  or pinch updates, end or cancel). A touchpad has one gesture at a time and an end
+  needs its kind, so the core tracks the one in progress (`Tessera::gesture`, with
+  a pinch's last scale) and rejects events that don't fit it (`GestureInProgress`,
+  `NoGesture`), unlike buttons. Smithay cancels a gesture when the pointer leaves
+  its surface, so the core forgets it then, and when its window closes; unplugging
+  the pointer cancels it. Pinch scales are absolute (since the begin), rotations
+  and deltas relative to the last update, as in the protocol.
+- Agent layer: the pointer can't leave a window while a gesture is in progress in
+  it (`GestureHeld`), as with a held button; moving within it is allowed.
+  `Agent::pointer_gesture` needs the pointer in the window (`NoPointer`).
 - Agent layer: pointer positions (`Position`) are in the pixel space of the
   window's last screenshot (the MCP tools'), of a screenshot kept by ID
   (`Agent::keep_screenshot`, the CLI's), or logical; screenshots' origin is the
@@ -718,6 +732,17 @@ remembering. Plans and open questions are in [TODO.md](TODO.md), known bugs in
   is in characters (the protocol's bytes are converted) and defaults to the end of
   the text, as input methods put it. These two are CLI commands only: the MCP
   tools have just `insert_text`, for committing text.
+- `gesture swipe|pinch|hold` (a group, since `swipe` is the touchscreen's) sends
+  a whole touchpad gesture per command: updates 10 ms apart (`--steps`; none if the
+  fingers don't move), deltas in logical pixels, 3 fingers for swipes (libinput's
+  two-finger swipes are scrolls) and 2 otherwise. `--no-end` leaves it in progress,
+  and the next command of the same kind goes on with it instead of beginning another
+  (with as many fingers; a pinch's `--scale` multiplies from where it is), so
+  screenshots and other input can come in between. A hold waits `--seconds` (0.5)
+  before ending; `--cancel` ends any gesture cancelled. Scrolling doesn't cancel a
+  hold, as libinput does when resting fingers start to move: `gesture hold --cancel`
+  before `scroll --source finger` does it by hand. Checked with GTK 3, which reports
+  swipes and pinches but has no holds. CLI only, not MCP tools.
 - `events --commits` adds a `committed` line per applied commit (window, client,
   surface protocol ID, role, buffer change, current buffer, damage, clock time;
   rectangles `WxH+X+Y`, surface and buffer damage as separate keys in text and in

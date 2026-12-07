@@ -99,6 +99,16 @@ pub enum Request {
     ///
     /// Apps then undo what the points did.
     TouchCancel,
+    /// Touchpad gestures: swipe with several fingers, pinch, or rest fingers still
+    ///
+    /// They go to the window under the pointer: at --at, or where it last was in the
+    /// window. A command begins a gesture and ends it, unless --no-end leaves the
+    /// fingers on the touchpad; then the next command of the same kind goes on with
+    /// it, and other input can come in between, but the pointer can't leave the
+    /// window. Distances are logical pixels. Apps that don't support
+    /// gestures ignore them. Needs a pointer.
+    #[command(subcommand)]
+    Gesture(GestureRequest),
     /// List the input devices, or plug one in or out
     ///
     /// The seat has at most one pointer, keyboard and touchscreen; apps see them come
@@ -181,6 +191,105 @@ pub struct ClipboardSetArgs {
     #[arg(long)]
     #[serde(default)]
     pub primary: bool,
+}
+
+/// A touchpad gesture.
+#[derive(Subcommand, Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "gesture", rename_all = "kebab-case")]
+pub enum GestureRequest {
+    /// Swipe with several fingers, moving them by --by in --steps updates 10 ms apart
+    Swipe(GestureSwipeArgs),
+    /// Pinch: spread the fingers (--scale above 1, which zooms in) or bring them
+    /// together, turn them and move them, in --steps updates 10 ms apart
+    Pinch(PinchArgs),
+    /// Rest fingers on the touchpad for --seconds, which stops kinetic scrolling in
+    /// some apps
+    ///
+    /// --cancel ends it as when the fingers start to move (into a scroll, say).
+    Hold(HoldArgs),
+}
+
+/// What all gesture commands take.
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct GestureArgs {
+    /// The window ID
+    pub window: u64,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub at: At,
+    /// How many fingers [default: 3 for swipe, 2 for pinch and hold]; for a
+    /// gesture that goes on, as many as it began with
+    #[arg(long, value_name = "N")]
+    #[serde(default)]
+    pub fingers: Option<u32>,
+    /// Don't end the gesture (the fingers stay on the touchpad), so another command
+    /// can go on with it
+    #[arg(long)]
+    #[serde(default)]
+    pub no_end: bool,
+    /// End the gesture cancelled, as when a finger is added; apps undo it
+    #[arg(long, conflicts_with = "no_end")]
+    #[serde(default)]
+    pub cancel: bool,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub settle: Settle,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct GestureSwipeArgs {
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub gesture: GestureArgs,
+    /// How far the fingers move, as DX,DY; 0,0 sends no updates
+    #[arg(long, value_name = "DX,DY", value_parser = parse_point, allow_hyphen_values = true)]
+    #[serde(default)]
+    pub by: Option<[f64; 2]>,
+    /// Updates on the way, 10 ms apart
+    #[arg(long, default_value_t = 10)]
+    #[serde(default = "ten")]
+    pub steps: u32,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PinchArgs {
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub gesture: GestureArgs,
+    /// The factor the fingers' distance changes by: above 1 spreads them (zooming
+    /// in), below 1 brings them together. For a pinch that goes on, from where it is
+    #[arg(long, default_value_t = 1.0)]
+    #[serde(default = "one_f64")]
+    pub scale: f64,
+    /// How far the fingers turn, in degrees clockwise
+    #[arg(
+        long,
+        value_name = "DEGREES",
+        default_value_t = 0.0,
+        allow_hyphen_values = true
+    )]
+    #[serde(default)]
+    pub rotate: f64,
+    /// How far the fingers' center moves, as DX,DY
+    #[arg(long, value_name = "DX,DY", value_parser = parse_point, allow_hyphen_values = true)]
+    #[serde(default)]
+    pub by: Option<[f64; 2]>,
+    /// Updates on the way, 10 ms apart; none if the fingers don't move
+    #[arg(long, default_value_t = 10)]
+    #[serde(default = "ten")]
+    pub steps: u32,
+}
+
+#[derive(Args, Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct HoldArgs {
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub gesture: GestureArgs,
+    /// How long the fingers rest before they lift (or the command returns, with
+    /// --no-end)
+    #[arg(long, default_value_t = 0.5)]
+    #[serde(default = "half")]
+    pub seconds: f64,
 }
 
 /// What to do with input devices.
@@ -607,6 +716,14 @@ fn one() -> u32 {
 
 fn ten() -> u32 {
     10
+}
+
+fn one_f64() -> f64 {
+    1.0
+}
+
+fn half() -> f64 {
+    0.5
 }
 
 fn parse_point(text: &str) -> Result<[f64; 2], String> {
@@ -1309,6 +1426,7 @@ pub fn format_result(request: &Request, result: Value) -> Result<String, serde_j
         | Request::Tap(_)
         | Request::Swipe(_)
         | Request::TouchCancel
+        | Request::Gesture(_)
         | Request::Device(DeviceRequest::Add(_) | DeviceRequest::Remove(_))
         | Request::Type(_)
         | Request::Insert(_)

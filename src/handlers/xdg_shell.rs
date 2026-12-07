@@ -51,6 +51,8 @@ impl XdgShellHandler for Tessera {
             .is_some_and(|(window, _)| window == id)
         {
             self.pointer_location = None;
+            // Its client is gone or no longer gets it
+            self.gesture = None;
         }
         self.commits.remove(&id);
         self.recorders.remove(&id);

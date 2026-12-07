@@ -38,6 +38,7 @@ mod decorations;
 mod devices;
 mod driver;
 mod foreign;
+mod gesture;
 mod handlers;
 mod input;
 mod manage;
@@ -60,6 +61,7 @@ pub use commits::{BufferChange, Commit, Damage, SurfaceBuffer, SurfaceRole, View
 pub use config::{Config, FrameClock};
 pub use decorations::DecorationMode;
 pub use devices::InputDevice;
+pub use gesture::{ActiveGesture, Gesture, GestureKind};
 pub use input::{
     AxisScroll, InputError, KeyOnKeyboard, MouseButton, Scroll, ScrollSource, check_text,
 };

@@ -24,7 +24,7 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::{InputDevice, Tessera, WindowId};
+use crate::{GestureKind, InputDevice, Tessera, WindowId};
 
 /// Scroll distance of one wheel click, in logical pixels (the usual libinput value).
 const SCROLL_STEP: f64 = 15.0;
@@ -115,6 +115,10 @@ pub enum InputError {
     /// No text field takes text from the input method now
     /// ([`Tessera::text_input`]).
     NoTextInput,
+    /// No touchpad gesture is in progress.
+    NoGesture,
+    /// A touchpad gesture of this kind is in progress.
+    GestureInProgress(GestureKind),
 }
 
 impl fmt::Display for InputError {
@@ -125,6 +129,8 @@ impl fmt::Display for InputError {
             Self::NoTouchPoint(id) => write!(f, "touch point {id} is not down"),
             Self::ControlCharacter(c) => write!(f, "cannot type control character {c:?}"),
             Self::NoTextInput => write!(f, "no text field takes text from an input method"),
+            Self::NoGesture => write!(f, "no touchpad gesture is in progress"),
+            Self::GestureInProgress(kind) => write!(f, "a {kind} gesture is in progress"),
         }
     }
 }
@@ -179,6 +185,7 @@ impl Tessera {
     /// Each window is its own little screen, so the position is in the space of the
     /// window the pointer is in. While a button is pressed, Smithay's implicit grab
     /// keeps sending motion to the surface where it went down, even in another window.
+    /// Leaving a surface cancels a touchpad gesture in progress ([`Tessera::gesture`]).
     pub fn pointer_move(
         &mut self,
         id: WindowId,
@@ -196,8 +203,13 @@ impl Tessera {
             serial: SERIAL_COUNTER.next_serial(),
             time: self.input_time(),
         };
+        let before = pointer.current_focus();
         pointer.motion(self, focus, &event);
         pointer.frame(self);
+        // Smithay cancels the gesture for the surface it left
+        if pointer.current_focus() != before {
+            self.gesture = None;
+        }
         self.pointer_location = Some((id, position));
         Ok(())
     }
